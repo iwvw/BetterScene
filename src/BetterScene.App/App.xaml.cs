@@ -32,6 +32,9 @@ public partial class App : Application
 
     public static AutoSceneService? AutoScene { get; private set; }
 
+    /// <summary>壁纸轮换调度器。</summary>
+    public static WallpaperRotationService? WallpaperRotator { get; private set; }
+
     /// <summary>更新检查调度器。</summary>
     public static UpdateCoordinator? Updates { get; private set; }
 
@@ -95,6 +98,7 @@ public partial class App : Application
         StartDisplays();
         StartInput();
         StartAutoScene();
+        StartWallpaperRotation();
         StartUpdates();
         StartMemoryWatchdog();
 
@@ -172,6 +176,21 @@ public partial class App : Application
 
         AutoScene.Start();
         if (Settings.AutoScene) ThemeWatch.Start();
+    }
+
+    /// <summary>
+    /// 启动壁纸轮换调度。
+    ///
+    /// 什么时候真的换,由 <see cref="WallpaperRotationService"/> 按每个场景自己的
+    /// 间隔决定;这里只负责把"该换了"接回 UI 线程,并落到桌面壁纸。
+    /// </summary>
+    private void StartWallpaperRotation()
+    {
+        WallpaperRotator = new WallpaperRotationService();
+        WallpaperRotator.RotationRequested += theme =>
+            UiQueue.TryEnqueue(() => Main?.ApplyWallpaperRotation(theme));
+
+        WallpaperRotator.Start();
     }
 
     /// <summary>
@@ -435,6 +454,8 @@ public partial class App : Application
             ThemeWatch = null;
             AutoScene?.Dispose();
             AutoScene = null;
+            WallpaperRotator?.Dispose();
+            WallpaperRotator = null;
             Updates?.Dispose();
             Updates = null;
             Osd?.DisposeWindow();

@@ -4,6 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:BetterScene.App.Controls"
+    xmlns:pages="using:BetterScene.App.Pages"
     xmlns:tk="using:CommunityToolkit.WinUI.Controls"
     Style="{StaticResource PageRootStyle}">
 
@@ -36,15 +37,16 @@
                     </TransitionCollection>
                 </StackPanel.ChildrenTransitions>
 
-                <tk:SettingsCard Header="使用主题文件">                    <ToggleSwitch x:Name="UseThemeFileSwitch" Toggled="OnUseThemeFileToggled" />
+                <tk:SettingsCard Header="使用主题文件">
+                    <ToggleSwitch x:Name="UseThemeFileSwitch" Toggled="OnUseThemeFileToggled" />
                 </tk:SettingsCard>
 
-                <tk:SettingsExpander Header="浅色场景" >
+                <tk:SettingsExpander Header="浅色场景">
                     <tk:SettingsExpander.HeaderIcon>
                         <FontIcon Glyph="&#xE706;" />
                     </tk:SettingsExpander.HeaderIcon>
                     <tk:SettingsExpander.Items>
-                        <tk:SettingsCard Header="主题文件" >
+                        <tk:SettingsCard Header="主题文件">
                             <Grid ColumnSpacing="6" MinWidth="220" MaxWidth="380">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -64,47 +66,72 @@
                                 </Button>
                             </Grid>
                         </tk:SettingsCard>
+
                         <tk:SettingsCard Header="壁纸">
-                            <Grid ColumnSpacing="6" MinWidth="220" MaxWidth="380">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="LightWallpaperText"
-                                           Grid.Column="0"
-                                           VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           Text="未设置" />
-                                <StackPanel Grid.Column="1"
-                                            Orientation="Horizontal"
-                                            Spacing="6">
-                                    <Button Width="34"
-                                            Height="32"
-                                            Padding="0"
-                                            Click="OnPickLight"
-                                            ToolTipService.ToolTip="选择壁纸">
-                                        <FontIcon Glyph="&#xE8E5;" FontSize="14" />
-                                    </Button>
-                                    <Button Width="34"
-                                            Height="32"
-                                            Padding="0"
-                                            Click="OnClearLight"
-                                            ToolTipService.ToolTip="清除壁纸">
-                                        <FontIcon Glyph="&#xE74D;" FontSize="14" />
-                                    </Button>
+                            <StackPanel Spacing="6" MinWidth="260" MaxWidth="380">
+                                <ListView x:Name="LightWallpaperList"
+                                          SelectionMode="None"
+                                          MaxHeight="150"
+                                          HorizontalAlignment="Stretch">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="pages:WallpaperEntry">
+                                            <Grid ColumnSpacing="8" Padding="0,2">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{x:Bind Marker}"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{x:Bind Display}"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Button Grid.Column="2"
+                                                        Padding="6,2"
+                                                        Click="OnRemoveLightWallpaper"
+                                                        Tag="{x:Bind Index}"
+                                                        ToolTipService.ToolTip="移除">
+                                                    <FontIcon Glyph="&#xE74D;" FontSize="12" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Content="添加…" Click="OnAddLightWallpapers" />
+                                    <Button Content="换一张" Click="OnNextLightWallpaper" />
                                 </StackPanel>
-                            </Grid>
+                            </StackPanel>
+                        </tk:SettingsCard>
+
+                        <tk:SettingsCard Header="壁纸轮换">
+                            <StackPanel Spacing="6" MinWidth="260" MaxWidth="380">
+                                <ToggleSwitch x:Name="LightRotateSwitch"
+                                              OnContent="按时间轮换"
+                                              OffContent="按时间轮换"
+                                              Toggled="OnLightRotateToggled" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="间隔" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="LightIntervalBox" MinWidth="130" SelectionChanged="OnLightIntervalChanged" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="顺序" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="LightOrderBox" MinWidth="130" SelectionChanged="OnLightOrderChanged" />
+                                </StackPanel>
+                            </StackPanel>
                         </tk:SettingsCard>
                     </tk:SettingsExpander.Items>
                 </tk:SettingsExpander>
 
-                <tk:SettingsExpander Header="深色场景" >
+                <tk:SettingsExpander Header="深色场景">
                     <tk:SettingsExpander.HeaderIcon>
                         <FontIcon Glyph="&#xE708;" />
                     </tk:SettingsExpander.HeaderIcon>
                     <tk:SettingsExpander.Items>
-                        <tk:SettingsCard Header="主题文件" >
+                        <tk:SettingsCard Header="主题文件">
                             <Grid ColumnSpacing="6" MinWidth="220" MaxWidth="380">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -124,37 +151,62 @@
                                 </Button>
                             </Grid>
                         </tk:SettingsCard>
+
                         <tk:SettingsCard Header="壁纸">
-                            <Grid ColumnSpacing="6" MinWidth="220" MaxWidth="380">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="DarkWallpaperText"
-                                           Grid.Column="0"
-                                           VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           Text="未设置" />
-                                <StackPanel Grid.Column="1"
-                                            Orientation="Horizontal"
-                                            Spacing="6">
-                                    <Button Width="34"
-                                            Height="32"
-                                            Padding="0"
-                                            Click="OnPickDark"
-                                            ToolTipService.ToolTip="选择壁纸">
-                                        <FontIcon Glyph="&#xE8E5;" FontSize="14" />
-                                    </Button>
-                                    <Button Width="34"
-                                            Height="32"
-                                            Padding="0"
-                                            Click="OnClearDark"
-                                            ToolTipService.ToolTip="清除壁纸">
-                                        <FontIcon Glyph="&#xE74D;" FontSize="14" />
-                                    </Button>
+                            <StackPanel Spacing="6" MinWidth="260" MaxWidth="380">
+                                <ListView x:Name="DarkWallpaperList"
+                                          SelectionMode="None"
+                                          MaxHeight="150"
+                                          HorizontalAlignment="Stretch">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="pages:WallpaperEntry">
+                                            <Grid ColumnSpacing="8" Padding="0,2">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{x:Bind Marker}"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{x:Bind Display}"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Button Grid.Column="2"
+                                                        Padding="6,2"
+                                                        Click="OnRemoveDarkWallpaper"
+                                                        Tag="{x:Bind Index}"
+                                                        ToolTipService.ToolTip="移除">
+                                                    <FontIcon Glyph="&#xE74D;" FontSize="12" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Content="添加…" Click="OnAddDarkWallpapers" />
+                                    <Button Content="换一张" Click="OnNextDarkWallpaper" />
                                 </StackPanel>
-                            </Grid>
+                            </StackPanel>
+                        </tk:SettingsCard>
+
+                        <tk:SettingsCard Header="壁纸轮换">
+                            <StackPanel Spacing="6" MinWidth="260" MaxWidth="380">
+                                <ToggleSwitch x:Name="DarkRotateSwitch"
+                                              OnContent="按时间轮换"
+                                              OffContent="按时间轮换"
+                                              Toggled="OnDarkRotateToggled" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="间隔" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="DarkIntervalBox" MinWidth="130" SelectionChanged="OnDarkIntervalChanged" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="顺序" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="DarkOrderBox" MinWidth="130" SelectionChanged="OnDarkOrderChanged" />
+                                </StackPanel>
+                            </StackPanel>
                         </tk:SettingsCard>
                     </tk:SettingsExpander.Items>
                 </tk:SettingsExpander>
@@ -162,8 +214,3 @@
         </ScrollViewer>
     </Grid>
 </Page>
-
-
-
-
-

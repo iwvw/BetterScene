@@ -14,6 +14,16 @@ public sealed class ThemeOption
     public override string ToString() => Name;
 }
 
+/// <summary>壁纸列表里的一行。</summary>
+public sealed class WallpaperEntry
+{
+    public int Index { get; init; }
+    public string Display { get; init; } = string.Empty;
+
+    /// <summary>列表左边的序号（"1." / "2."）。</summary>
+    public string Marker { get; init; } = string.Empty;
+}
+
 /// <summary>
 /// 场景页：只管「浅色/深色各自用什么主题和壁纸」。
 /// 自动切换的规则不在这里，避免一页塞两套心智模型。
@@ -39,14 +49,231 @@ public sealed partial class ScenesPage : Page
 
         UseThemeFileSwitch.IsOn = App.Settings.UseThemeFiles;
         ReloadThemeLists();
-        LightWallpaperText.Text = Describe(App.Settings.LightWallpaper);
-        DarkWallpaperText.Text = Describe(App.Settings.DarkWallpaper);
+
+        LoadSet(SystemTheme.Light);
+        LoadSet(SystemTheme.Dark);
 
         _syncing = false;
     }
 
-    private static string Describe(string path) =>
-        string.IsNullOrWhiteSpace(path) ? "未设置" : Path.GetFileName(path);
+    private void LoadSet(SystemTheme theme)
+    {
+        WallpaperSet set = SetFor(theme);
+
+        RefreshSetView(theme);
+
+        ToggleSwitch rotate = RotateFor(theme);
+        rotate.IsOn = set.Rotate;
+
+        PopulateIntervals(IntervalFor(theme), set.IntervalMinutes);
+        PopulateOrders(OrderFor(theme), set.Order);
+
+        IntervalFor(theme).IsEnabled = set.Rotate;
+        OrderFor(theme).IsEnabled = set.Rotate;
+    }
+
+    private ListView ListFor(SystemTheme theme) => theme == SystemTheme.Dark ? DarkWallpaperList : LightWallpaperList;
+
+    private ToggleSwitch RotateFor(SystemTheme theme) => theme == SystemTheme.Dark ? DarkRotateSwitch : LightRotateSwitch;
+
+    private ComboBox IntervalFor(SystemTheme theme) => theme == SystemTheme.Dark ? DarkIntervalBox : LightIntervalBox;
+
+    private ComboBox OrderFor(SystemTheme theme) => theme == SystemTheme.Dark ? DarkOrderBox : LightOrderBox;
+
+    private static WallpaperSet SetFor(SystemTheme theme) =>
+        theme == SystemTheme.Dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers;
+
+    // ---------------- 列表 ----------------
+
+    /// <summary>列表行：标出序号，标出"当前"与已经不存在的那张。</summary>
+    private static List<WallpaperEntry> BuildEntries(WallpaperSet set)
+    {
+        string? current = WallpaperRotation.Current(set);
+        var entries = new List<WallpaperEntry>(set.Items.Count);
+
+        for (int i = 0; i < set.Items.Count; i++)
+        {
+            string path = set.Items[i];
+            bool exists = File.Exists(path);
+            bool isCurrent = exists && string.Equals(path, current, StringComparison.OrdinalIgnoreCase);
+
+            string display = Path.GetFileName(path);
+            if (!exists) display += "（文件不存在）";
+            if (isCurrent) display += "（当前）";
+
+            entries.Add(new WallpaperEntry
+            {
+                Index = i,
+                Display = display,
+                Marker = $"{i + 1}.",
+            });
+        }
+
+        return entries;
+    }
+
+    private void RefreshSetView(SystemTheme theme) =>
+        ListFor(theme).ItemsSource = BuildEntries(SetFor(theme));
+
+    private static void PopulateIntervals(ComboBox box, int minutes)
+    {
+        box.Items.Clear();
+
+        foreach ((string label, int value) in WallpaperRotation.IntervalOptions)
+        {
+            box.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+        }
+
+        ComboBoxItem? match = box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is int m && m == minutes);
+
+        // 配置里可能是选项之外的数值，补一条保证能选中。
+        if (match is null)
+        {
+            match = new ComboBoxItem { Content = $"{minutes} 分钟", Tag = minutes };
+            box.Items.Add(match);
+        }
+
+        box.SelectedItem = match;
+    }
+
+    private static void PopulateOrders(ComboBox box, string order)
+    {
+        box.Items.Clear();
+        box.Items.Add(new ComboBoxItem { Content = "按顺序", Tag = WallpaperRotation.OrderSequential });
+        box.Items.Add(new ComboBoxItem { Content = "随机", Tag = WallpaperRotation.OrderShuffle });
+
+        bool shuffle = string.Equals(order, WallpaperRotation.OrderShuffle, StringComparison.OrdinalIgnoreCase);
+        box.SelectedIndex = shuffle ? 1 : 0;
+    }
+
+    private static int SelectedInterval(ComboBox box) =>
+        (box.SelectedItem as ComboBoxItem)?.Tag is int minutes ? minutes : 30;
+
+    private static string SelectedOrder(ComboBox box) =>
+        (box.SelectedItem as ComboBoxItem)?.Tag as string ?? WallpaperRotation.OrderSequential;
+
+    // ---------------- 添加 / 移除 / 换一张 ----------------
+
+    private void OnAddLightWallpapers(object sender, RoutedEventArgs e) => _ = AddWallpapersAsync(SystemTheme.Light);
+
+    private void OnAddDarkWallpapers(object sender, RoutedEventArgs e) => _ = AddWallpapersAsync(SystemTheme.Dark);
+
+    private async Task AddWallpapersAsync(SystemTheme theme)
+    {
+        try
+        {
+            IReadOnlyList<string> picked = await PickManyAsync();
+            if (picked.Count == 0) return;
+
+            WallpaperSet set = SetFor(theme);
+            bool added = false;
+
+            foreach (string path in picked)
+            {
+                if (set.Items.Any(existing => string.Equals(existing, path, StringComparison.OrdinalIgnoreCase))) continue;
+
+                set.Items.Add(path);
+                added = true;
+            }
+
+            if (!added) return;
+
+            App.SaveSettings();
+            RefreshSetView(theme);
+            ApplyFor(theme);
+        }
+        catch (Exception ex)
+        {
+            // async void 的异常没有调用方能接住，不处理会直接终结进程。
+            Log.Error(ex, "add wallpapers failed");
+        }
+    }
+
+    private void OnRemoveLightWallpaper(object sender, RoutedEventArgs e) => RemoveWallpaper(SystemTheme.Light, sender);
+
+    private void OnRemoveDarkWallpaper(object sender, RoutedEventArgs e) => RemoveWallpaper(SystemTheme.Dark, sender);
+
+    private void RemoveWallpaper(SystemTheme theme, object sender)
+    {
+        if (sender is not Button button || button.Tag is not int index) return;
+
+        WallpaperRotation.RemoveAt(SetFor(theme), index);
+
+        App.SaveSettings();
+        RefreshSetView(theme);
+        ApplyFor(theme);
+    }
+
+    private void OnNextLightWallpaper(object sender, RoutedEventArgs e) => NextWallpaper(SystemTheme.Light);
+
+    private void OnNextDarkWallpaper(object sender, RoutedEventArgs e) => NextWallpaper(SystemTheme.Dark);
+
+    private void NextWallpaper(SystemTheme theme)
+    {
+        if (!WallpaperRotation.Advance(SetFor(theme), DateTime.UtcNow)) return;
+
+        App.SaveSettings();
+        RefreshSetView(theme);
+
+        // 只换壁纸，不动明暗与主题文件。
+        App.Main?.ApplyWallpaperRotation(theme);
+    }
+
+    // ---------------- 轮换设置 ----------------
+
+    private void OnLightRotateToggled(object sender, RoutedEventArgs e) => OnRotateToggled(SystemTheme.Light);
+
+    private void OnDarkRotateToggled(object sender, RoutedEventArgs e) => OnRotateToggled(SystemTheme.Dark);
+
+    private void OnRotateToggled(SystemTheme theme)
+    {
+        if (_syncing) return;
+
+        WallpaperSet set = SetFor(theme);
+        set.Rotate = RotateFor(theme).IsOn;
+
+        // 刚打开轮换时把基准时间设为现在：先保持当前这张，一个间隔之后再换。
+        if (set.Rotate && string.IsNullOrWhiteSpace(set.LastChangeUtc))
+        {
+            set.LastChangeUtc = DateTime.UtcNow.ToString("O");
+        }
+
+        IntervalFor(theme).IsEnabled = set.Rotate;
+        OrderFor(theme).IsEnabled = set.Rotate;
+
+        App.SaveSettings();
+    }
+
+    private void OnLightIntervalChanged(object sender, SelectionChangedEventArgs e) => OnIntervalChanged(SystemTheme.Light);
+
+    private void OnDarkIntervalChanged(object sender, SelectionChangedEventArgs e) => OnIntervalChanged(SystemTheme.Dark);
+
+    private void OnIntervalChanged(SystemTheme theme)
+    {
+        if (_syncing) return;
+
+        WallpaperSet set = SetFor(theme);
+        set.IntervalMinutes = SelectedInterval(IntervalFor(theme));
+
+        // 间隔改了就从现在重新计时，免得刚改完立刻被判定到期。
+        if (set.Rotate) set.LastChangeUtc = DateTime.UtcNow.ToString("O");
+
+        App.SaveSettings();
+    }
+
+    private void OnLightOrderChanged(object sender, SelectionChangedEventArgs e) => OnOrderChanged(SystemTheme.Light);
+
+    private void OnDarkOrderChanged(object sender, SelectionChangedEventArgs e) => OnOrderChanged(SystemTheme.Dark);
+
+    private void OnOrderChanged(SystemTheme theme)
+    {
+        if (_syncing) return;
+
+        SetFor(theme).Order = SelectedOrder(OrderFor(theme));
+        App.SaveSettings();
+    }
+
+    // ---------------- 主题文件 ----------------
 
     private void ReloadThemeLists()
     {
@@ -160,65 +387,21 @@ public sealed partial class ScenesPage : Page
         App.Main?.SwitchScene(current);
     }
 
-    private async void OnPickLight(object sender, RoutedEventArgs e)
+    /// <summary>壁纸集合变了以后立刻重放当前场景（集合空了会回退到主题文件自带的壁纸）。</summary>
+    private static void ApplyFor(SystemTheme theme)
     {
-        try
-        {
-            string? path = await PickAsync();
-            if (path is null) return;
-
-            App.Settings.LightWallpaper = path;
-            App.SaveSettings();
-            LightWallpaperText.Text = Describe(path);
-            ApplyAfterChange(SystemTheme.Light);
-        }
-        catch (Exception ex)
-        {
-            // async void 的异常没有调用方能接住，不处理会直接终结进程。
-            Log.Error(ex, "pick light wallpaper failed");
-        }
+        if ((App.SceneTheme ?? ThemeSwitcher.Current) != theme) return;
+        App.Main?.SwitchScene(theme);
     }
 
-    private async void OnPickDark(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            string? path = await PickAsync();
-            if (path is null) return;
+    // ---------------- 文件选择 ----------------
 
-            App.Settings.DarkWallpaper = path;
-            App.SaveSettings();
-            DarkWallpaperText.Text = Describe(path);
-            ApplyAfterChange(SystemTheme.Dark);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "pick dark wallpaper failed");
-        }
-    }
-
-    private void OnClearLight(object sender, RoutedEventArgs e)
-    {
-        App.Settings.LightWallpaper = string.Empty;
-        App.SaveSettings();
-        LightWallpaperText.Text = "未设置";
-        ApplyAfterChange(SystemTheme.Light);
-    }
-
-    private void OnClearDark(object sender, RoutedEventArgs e)
-    {
-        App.Settings.DarkWallpaper = string.Empty;
-        App.SaveSettings();
-        DarkWallpaperText.Text = "未设置";
-        ApplyAfterChange(SystemTheme.Dark);
-    }
-
-    private async Task<string?> PickAsync()
+    private async Task<IReadOnlyList<string>> PickManyAsync()
     {
         try
         {
             // App.Main 在某些启动顺序下可能还没就绪，直接解引用会 NRE。
-            if (App.Main is null) return null;
+            if (App.Main is null) return Array.Empty<string>();
 
             var picker = new FileOpenPicker();
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(App.Main));
@@ -230,15 +413,15 @@ public sealed partial class ScenesPage : Page
             picker.FileTypeFilter.Add(".bmp");
             picker.FileTypeFilter.Add(".webp");
 
-            var file = await picker.PickSingleFileAsync();
-            return file?.Path;
+            var files = await picker.PickMultipleFilesAsync();
+            return files is null ? Array.Empty<string>() : files.Select(f => f.Path).ToList();
         }
         catch (Exception ex)
         {
             // 未打包应用里 FileOpenPicker 需要显式 Initialize，
             // 初始化失败会抛 COMException，这里降级为"未选择"。
             Log.Warn($"file picker failed: {ex.Message}");
-            return null;
+            return Array.Empty<string>();
         }
     }
 

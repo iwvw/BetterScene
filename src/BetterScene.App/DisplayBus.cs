@@ -101,7 +101,7 @@ public static class SceneService
         App.ApplyThemeImmediate(theme);
 
         string themeFile = theme == SystemTheme.Dark ? App.Settings.DarkThemeFile : App.Settings.LightThemeFile;
-        string wallpaper = theme == SystemTheme.Dark ? App.Settings.DarkWallpaper : App.Settings.LightWallpaper;
+        string? wallpaper = CurrentWallpaper(theme);
 
         if (App.Settings.UseThemeFiles && !string.IsNullOrWhiteSpace(themeFile))
         {
@@ -113,6 +113,13 @@ public static class SceneService
         ThemeSwitcher.Enqueue(theme, wallpaper, ApplyDelayMs);
         return true;
     }
+
+    /// <summary>该明暗场景当前该用的那张壁纸(失效项会被跳过),没有则返回 null。</summary>
+    public static string? CurrentWallpaper(SystemTheme theme) =>
+        WallpaperRotation.Current(theme == SystemTheme.Dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers);
+
+    public static WallpaperSet WallpapersFor(SystemTheme theme) =>
+        theme == SystemTheme.Dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers;
 
     public static void Toggle()
     {
@@ -128,14 +135,15 @@ public static class SceneService
         App.ApplyThemeImmediate(theme);
 
         string themeFile = theme == SystemTheme.Dark ? App.Settings.DarkThemeFile : App.Settings.LightThemeFile;
+        string? wallpaper = CurrentWallpaper(theme);
 
         if (App.Settings.UseThemeFiles && !string.IsNullOrWhiteSpace(themeFile))
         {
-            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpaper: null, applyThemeWallpaper: false, delayMs: ApplyDelayMs);
+            // 应用主题文件(不带它自带的壁纸),再把自定义壁纸压上去(如果有)。
+            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpaper, applyThemeWallpaper: false, delayMs: ApplyDelayMs);
             return true;
         }
 
-        string wallpaper = theme == SystemTheme.Dark ? App.Settings.DarkWallpaper : App.Settings.LightWallpaper;
         if (string.IsNullOrWhiteSpace(wallpaper)) return false;
 
         ThemeSwitcher.Enqueue(theme, wallpaper, ApplyDelayMs);

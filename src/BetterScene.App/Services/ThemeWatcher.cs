@@ -85,7 +85,9 @@ public sealed class ThemeWatcher : IDisposable
 
     public static void ApplyWallpaperFor(SystemTheme theme)
     {
-        string wallpaper = theme == SystemTheme.Dark ? App.Settings.DarkWallpaper : App.Settings.LightWallpaper;
+        string? wallpaper = WallpaperRotation.Current(
+            theme == SystemTheme.Dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers);
+
         if (string.IsNullOrWhiteSpace(wallpaper)) return;
         ThemeSwitcher.ApplyWallpaper(wallpaper);
     }

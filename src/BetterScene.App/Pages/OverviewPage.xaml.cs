@@ -205,8 +205,14 @@ public sealed partial class OverviewPage : Page, IPageLifecycle
                 ? $"下次 {next}"
                 : string.Empty;
 
-        string wallpaper = dark ? App.Settings.DarkWallpaper : App.Settings.LightWallpaper;
-        if (App.Settings.UseThemeFiles)
+        WallpaperSet set = dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers;
+        string? current = WallpaperRotation.Current(set);
+
+        if (current is not null)
+        {
+            WallpaperValue.Text = DescribeWallpaper(set, current);
+        }
+        else if (App.Settings.UseThemeFiles)
         {
             string themeFile = dark ? App.Settings.DarkThemeFile : App.Settings.LightThemeFile;
 
@@ -216,10 +222,32 @@ public sealed partial class OverviewPage : Page, IPageLifecycle
         }
         else
         {
-            WallpaperValue.Text = string.IsNullOrWhiteSpace(wallpaper) ? "未设置" : Path.GetFileName(wallpaper);
+            WallpaperValue.Text = "未设置";
         }
 
         RebuildDisplays();
+    }
+
+    /// <summary>
+    /// 壁纸摘要：单张只给文件名；多张时给出"第几张 / 共几张"，轮换开着再带上换下一张的时间。
+    /// </summary>
+    private static string DescribeWallpaper(WallpaperSet set, string current)
+    {
+        string name = Path.GetFileName(current);
+
+        if (set.Items.Count <= 1) return name;
+
+        int index = set.Items.FindIndex(p => string.Equals(p, current, StringComparison.OrdinalIgnoreCase));
+        string text = index >= 0 ? $"{name}（{index + 1}/{set.Items.Count}）" : name;
+
+        if (WallpaperRotation.NextDueUtc(set) is { } due)
+        {
+            DateTime local = due.ToLocalTime();
+            bool today = local.Date == DateTime.Now.Date;
+            text += today ? $" · 下次 {local:HH:mm}" : $" · 下次 {local:MM-dd HH:mm}";
+        }
+
+        return text;
     }
 
     /// <summary>

@@ -84,8 +84,17 @@ public sealed class AppSettings
 
     public AutoSwitchSettings AutoSwitch { get; set; } = new();
 
+    /// <summary>
+    /// 旧版的单张壁纸。仅用于迁移到 <see cref="LightWallpapers"/> / <see cref="DarkWallpapers"/>，
+    /// 迁移完立即清空，之后不再读写。
+    /// </summary>
     public string LightWallpaper { get; set; } = string.Empty;
     public string DarkWallpaper { get; set; } = string.Empty;
+
+    /// <summary>浅色 / 深色场景各自的壁纸集合与轮换配置。</summary>
+    public WallpaperSet LightWallpapers { get; set; } = new();
+    public WallpaperSet DarkWallpapers { get; set; } = new();
+
     public string LightThemeFile { get; set; } = string.Empty;
     public string DarkThemeFile { get; set; } = string.Empty;
     public bool UseThemeFiles { get; set; }
@@ -189,7 +198,40 @@ public static class SettingsStore
         settings.AutoSwitch.Conditions ??= new AutoSwitchConditions();
         settings.AutoSwitch.Conditions.BlockingProcesses ??= new List<string>();
 
+        MigrateWallpapers(settings);
+
         return settings;
+    }
+
+    /// <summary>
+    /// 把旧版的单张壁纸并入新的集合，并把旧字段清空。
+    ///
+    /// 必须清空：否则用户把集合清空后重启，这里又会把旧值迁回来，
+    /// 表现为"删不掉的那张壁纸"。
+    ///
+    /// 幂等：迁移过的配置再跑一遍不会有任何变化。
+    /// </summary>
+    public static void MigrateWallpapers(AppSettings settings)
+    {
+        settings.LightWallpapers ??= new WallpaperSet();
+        settings.DarkWallpapers ??= new WallpaperSet();
+
+        settings.LightWallpapers.Items ??= new List<string>();
+        settings.DarkWallpapers.Items ??= new List<string>();
+
+        Adopt(set: settings.LightWallpapers, legacy: settings.LightWallpaper);
+        Adopt(set: settings.DarkWallpapers, legacy: settings.DarkWallpaper);
+
+        settings.LightWallpaper = string.Empty;
+        settings.DarkWallpaper = string.Empty;
+
+        static void Adopt(WallpaperSet set, string legacy)
+        {
+            if (set.Items.Count > 0) return;
+            if (string.IsNullOrWhiteSpace(legacy)) return;
+
+            set.Items.Add(legacy);
+        }
     }
 
     private static void BackupCorrupt()
