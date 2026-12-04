@@ -397,6 +397,9 @@ public sealed partial class SettingsPage : Page
 
         App.Settings.ShowTrayIcon = TrayIconSwitch.IsOn;
         App.SaveSettings();
+
+        // 立刻应用，不必等下次启动。
+        App.Main?.ApplyTrayVisibility();
     }
 
     private void OnOsdPercentToggled(object sender, RoutedEventArgs e)

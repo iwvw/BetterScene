@@ -469,6 +469,17 @@ public sealed partial class MainWindow : Window
         _flyout?.ApplyAutoHideSetting();
     }
 
+    /// <summary>设置里改了「显示托盘图标」后调用。</summary>
+    public void ApplyTrayVisibility()
+    {
+        _tray.Show(App.Settings.ShowTrayIcon);
+
+        if (App.Settings.ShowTrayIcon)
+        {
+            UpdateTrayStateFor(App.SceneTheme ?? ThemeSwitcher.Current);
+        }
+    }
+
     public TrayIconRect? TryGetTrayBounds() => _tray.TryTrayBounds();
 
     /// <summary>

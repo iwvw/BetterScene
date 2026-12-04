@@ -105,16 +105,14 @@ public static class SceneService
 
         if (App.Settings.UseThemeFiles && !string.IsNullOrWhiteSpace(themeFile))
         {
-            ThemeSwitcher.EnqueueTheme(theme, themeFile, HasWallpaper(theme), ApplyDelayMs);
+            // 自定义壁纸优先于主题文件自带的壁纸:设了就用它,没设才沿用主题文件里的那张。
+            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpaper, string.IsNullOrWhiteSpace(wallpaper), ApplyDelayMs);
             return true;
         }
 
         ThemeSwitcher.Enqueue(theme, wallpaper, ApplyDelayMs);
         return true;
     }
-
-    private static bool HasWallpaper(SystemTheme theme) =>
-        !string.IsNullOrWhiteSpace(theme == SystemTheme.Dark ? App.Settings.DarkWallpaper : App.Settings.LightWallpaper);
 
     public static void Toggle()
     {
@@ -133,7 +131,7 @@ public static class SceneService
 
         if (App.Settings.UseThemeFiles && !string.IsNullOrWhiteSpace(themeFile))
         {
-            ThemeSwitcher.EnqueueTheme(theme, themeFile, applyWallpaper: false, delayMs: ApplyDelayMs);
+            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpaper: null, applyThemeWallpaper: false, delayMs: ApplyDelayMs);
             return true;
         }
 

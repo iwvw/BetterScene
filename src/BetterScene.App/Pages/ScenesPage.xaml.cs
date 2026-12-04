@@ -100,8 +100,9 @@ public sealed partial class ScenesPage : Page
         if (LightThemeBox.SelectedItem is not ThemeOption option) return;
 
         App.Settings.LightThemeFile = option.Path;
-        AutoEnableThemeFiles();
+        bool switchFlipped = AutoEnableThemeFiles();
         App.SaveSettings();
+        ApplyAfterChange(switchFlipped ? null : SystemTheme.Light);
     }
 
     private void OnDarkThemeChanged(object sender, SelectionChangedEventArgs e)
@@ -110,22 +111,30 @@ public sealed partial class ScenesPage : Page
         if (DarkThemeBox.SelectedItem is not ThemeOption option) return;
 
         App.Settings.DarkThemeFile = option.Path;
-        AutoEnableThemeFiles();
+        bool switchFlipped = AutoEnableThemeFiles();
         App.SaveSettings();
+        ApplyAfterChange(switchFlipped ? null : SystemTheme.Dark);
     }
 
     /// <summary>
     /// 选了主题文件就自动开启开关，否则用户会疑惑「选了却没生效」。
+    /// 返回是否刚刚把开关打开——打开会影响所有场景，需要重放当前场景。
     /// </summary>
-    private void AutoEnableThemeFiles()
+    private bool AutoEnableThemeFiles()
     {
         bool hasTheme = !string.IsNullOrWhiteSpace(App.Settings.LightThemeFile)
                         || !string.IsNullOrWhiteSpace(App.Settings.DarkThemeFile);
 
-        if (!hasTheme || App.Settings.UseThemeFiles) return;
+        if (!hasTheme || App.Settings.UseThemeFiles) return false;
 
         App.Settings.UseThemeFiles = true;
+
+        // 程序化改动开关不会再走 Toggled 的处理逻辑，这里自己兜住。
+        _syncing = true;
         UseThemeFileSwitch.IsOn = true;
+        _syncing = false;
+
+        return true;
     }
 
     private void OnUseThemeFileToggled(object sender, RoutedEventArgs e)
@@ -133,6 +142,22 @@ public sealed partial class ScenesPage : Page
         if (_syncing) return;
         App.Settings.UseThemeFiles = UseThemeFileSwitch.IsOn;
         App.SaveSettings();
+        ApplyAfterChange(null);
+    }
+
+    /// <summary>
+    /// 改完场景配置后立即生效。
+    ///
+    /// <paramref name="changed"/> 传 null 表示这次改动影响所有场景（比如总开关），
+    /// 直接重放当前场景；否则只在被改的就是当前显示的场景时才重放，
+    /// 免得改浅色场景的壁纸把深色场景也顶掉。
+    /// </summary>
+    private static void ApplyAfterChange(SystemTheme? changed)
+    {
+        SystemTheme current = App.SceneTheme ?? ThemeSwitcher.Current;
+        if (changed is { } scene && scene != current) return;
+
+        App.Main?.SwitchScene(current);
     }
 
     private async void OnPickLight(object sender, RoutedEventArgs e)
@@ -145,6 +170,7 @@ public sealed partial class ScenesPage : Page
             App.Settings.LightWallpaper = path;
             App.SaveSettings();
             LightWallpaperText.Text = Describe(path);
+            ApplyAfterChange(SystemTheme.Light);
         }
         catch (Exception ex)
         {
@@ -163,6 +189,7 @@ public sealed partial class ScenesPage : Page
             App.Settings.DarkWallpaper = path;
             App.SaveSettings();
             DarkWallpaperText.Text = Describe(path);
+            ApplyAfterChange(SystemTheme.Dark);
         }
         catch (Exception ex)
         {
@@ -175,6 +202,7 @@ public sealed partial class ScenesPage : Page
         App.Settings.LightWallpaper = string.Empty;
         App.SaveSettings();
         LightWallpaperText.Text = "未设置";
+        ApplyAfterChange(SystemTheme.Light);
     }
 
     private void OnClearDark(object sender, RoutedEventArgs e)
@@ -182,6 +210,7 @@ public sealed partial class ScenesPage : Page
         App.Settings.DarkWallpaper = string.Empty;
         App.SaveSettings();
         DarkWallpaperText.Text = "未设置";
+        ApplyAfterChange(SystemTheme.Dark);
     }
 
     private async Task<string?> PickAsync()

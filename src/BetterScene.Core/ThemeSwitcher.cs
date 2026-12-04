@@ -52,7 +52,7 @@ public static class ThemeSwitcher
     private const uint SPIF_SENDWININICHANGE = 0x02;
     private const uint BroadcastTimeoutMs = 5000;
 
-    private sealed record Request(SystemTheme Theme, string? Wallpaper, string? ThemeFile, bool ApplyWallpaper);
+    private sealed record Request(SystemTheme Theme, string? Wallpaper, string? ThemeFile, bool ApplyThemeWallpaper);
 
     private static readonly object QueueGate = new();
     private static Request? _pending;
@@ -173,12 +173,21 @@ public static class ThemeSwitcher
 
     public static void Enqueue(SystemTheme theme, string? wallpaper, int delayMs = 0)
     {
-        EnqueueCore(new Request(theme, wallpaper, null, wallpaper is not null), delayMs);
+        EnqueueCore(new Request(theme, wallpaper, null, ApplyThemeWallpaper: false), delayMs);
     }
 
-    public static void EnqueueTheme(SystemTheme theme, string themeFile, bool applyWallpaper, int delayMs = 0)
+    /// <summary>
+    /// 应用主题文件。
+    ///
+    /// <paramref name="wallpaper"/> 是场景里自定义的壁纸:它优先于主题文件自带的壁纸,
+    /// 非空时会在主题文件应用完成之后覆盖上去。
+    ///
+    /// <paramref name="applyThemeWallpaper"/> 只在没有自定义壁纸时才有意义——
+    /// 决定是否沿用主题文件里打包的那张壁纸。跟随系统模式传 false,表示完全不动壁纸。
+    /// </summary>
+    public static void EnqueueTheme(SystemTheme theme, string themeFile, string? wallpaper, bool applyThemeWallpaper, int delayMs = 0)
     {
-        EnqueueCore(new Request(theme, null, themeFile, applyWallpaper), delayMs);
+        EnqueueCore(new Request(theme, wallpaper, themeFile, applyThemeWallpaper), delayMs);
     }
 
     private static void EnqueueCore(Request request, int delayMs)
@@ -302,7 +311,7 @@ public static class ThemeSwitcher
 
         if (!string.IsNullOrWhiteSpace(request.ThemeFile))
         {
-            ThemeApplyResult result = ThemeFileService.Apply(request.ThemeFile!, request.Theme, request.ApplyWallpaper);
+            ThemeApplyResult result = ThemeFileService.Apply(request.ThemeFile!, request.Theme, request.ApplyThemeWallpaper);
             if (!result.Success)
             {
                 Log.Warn($"apply theme file failed: {result.Error}");
@@ -315,6 +324,12 @@ public static class ThemeSwitcher
             else
             {
                 EnsurePersonalize(request.Theme);
+
+                // 自定义壁纸优先:主题文件应用成功后,用它覆盖主题文件自带的壁纸。
+                if (!string.IsNullOrWhiteSpace(request.Wallpaper))
+                {
+                    ApplyWallpaper(request.Wallpaper!);
+                }
             }
         }
         else if (!string.IsNullOrWhiteSpace(request.Wallpaper))
