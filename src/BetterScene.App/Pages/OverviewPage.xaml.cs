@@ -205,12 +205,18 @@ public sealed partial class OverviewPage : Page, IPageLifecycle
                 ? $"下次 {next}"
                 : string.Empty;
 
-        WallpaperSet set = dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers;
-        string? current = WallpaperRotation.Current(set);
+        SceneWallpapers scene = App.Settings.WallpapersFor(theme);
+        WallpaperSet all = scene.All;
+        string? current = WallpaperRotation.Current(all);
 
         if (current is not null)
         {
-            WallpaperValue.Text = DescribeWallpaper(set, current);
+            WallpaperValue.Text = DescribeWallpaper(all, current);
+        }
+        else if (scene.HasAny())
+        {
+            // 只给某几台显示器单独配了壁纸。
+            WallpaperValue.Text = "按显示器分别设置";
         }
         else if (App.Settings.UseThemeFiles)
         {

@@ -91,9 +91,9 @@ public sealed class AppSettings
     public string LightWallpaper { get; set; } = string.Empty;
     public string DarkWallpaper { get; set; } = string.Empty;
 
-    /// <summary>浅色 / 深色场景各自的壁纸集合与轮换配置。</summary>
-    public WallpaperSet LightWallpapers { get; set; } = new();
-    public WallpaperSet DarkWallpapers { get; set; } = new();
+    /// <summary>浅色 / 深色场景各自的壁纸配置（含按显示器覆盖与轮换）。</summary>
+    public SceneWallpapers LightWallpapers { get; set; } = new();
+    public SceneWallpapers DarkWallpapers { get; set; } = new();
 
     public string LightThemeFile { get; set; } = string.Empty;
     public string DarkThemeFile { get; set; } = string.Empty;
@@ -106,6 +106,10 @@ public sealed class AppSettings
     public Dictionary<string, int> BrightnessVcpOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> Brightness { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, BrightnessRange> BrightnessRanges { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>取某个明暗场景的壁纸配置。</summary>
+    public SceneWallpapers WallpapersFor(SystemTheme theme) =>
+        theme == SystemTheme.Dark ? DarkWallpapers : LightWallpapers;
 }
 
 /// <summary>
@@ -159,6 +163,7 @@ public static class SettingsStore
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        Converters = { new SceneWallpapersConverter() },
     };
 
     public static AppSettings Load()
@@ -204,26 +209,38 @@ public static class SettingsStore
     }
 
     /// <summary>
-    /// 把旧版的单张壁纸并入新的集合，并把旧字段清空。
+    /// 补齐壁纸配置结构，并把 0.2.20 及更早的"单张壁纸"字段迁进 <c>All</c>。
     ///
-    /// 必须清空：否则用户把集合清空后重启，这里又会把旧值迁回来，
+    /// 必须清空旧字段：否则用户把壁纸全删了，重启这里又会把旧值迁回来，
     /// 表现为"删不掉的那张壁纸"。
     ///
-    /// 幂等：迁移过的配置再跑一遍不会有任何变化。
+    /// 幂等：迁过的配置再跑一遍不会有任何变化。
     /// </summary>
     public static void MigrateWallpapers(AppSettings settings)
     {
-        settings.LightWallpapers ??= new WallpaperSet();
-        settings.DarkWallpapers ??= new WallpaperSet();
+        settings.LightWallpapers ??= new SceneWallpapers();
+        settings.DarkWallpapers ??= new SceneWallpapers();
 
-        settings.LightWallpapers.Items ??= new List<string>();
-        settings.DarkWallpapers.Items ??= new List<string>();
+        NormalizeScene(settings.LightWallpapers);
+        NormalizeScene(settings.DarkWallpapers);
 
-        Adopt(set: settings.LightWallpapers, legacy: settings.LightWallpaper);
-        Adopt(set: settings.DarkWallpapers, legacy: settings.DarkWallpaper);
+        Adopt(set: settings.LightWallpapers.All, legacy: settings.LightWallpaper);
+        Adopt(set: settings.DarkWallpapers.All, legacy: settings.DarkWallpaper);
 
         settings.LightWallpaper = string.Empty;
         settings.DarkWallpaper = string.Empty;
+
+        static void NormalizeScene(SceneWallpapers scene)
+        {
+            scene.All ??= new WallpaperSet();
+            scene.All.Items ??= new List<string>();
+            scene.ByDisplay ??= new Dictionary<string, WallpaperSet>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (WallpaperSet set in scene.ByDisplay.Values)
+            {
+                set.Items ??= new List<string>();
+            }
+        }
 
         static void Adopt(WallpaperSet set, string legacy)
         {

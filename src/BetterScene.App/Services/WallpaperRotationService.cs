@@ -48,14 +48,25 @@ public sealed class WallpaperRotationService : IDisposable
         try
         {
             SystemTheme theme = App.SceneTheme ?? ThemeSwitcher.Current;
-            WallpaperSet set = SceneService.WallpapersFor(theme);
+            SceneWallpapers scene = App.Settings.WallpapersFor(theme);
+            DateTime now = DateTime.UtcNow;
 
-            if (!WallpaperRotation.IsDue(set, DateTime.UtcNow)) return;
-            if (!WallpaperRotation.Advance(set, DateTime.UtcNow)) return;
+            bool changed = false;
+
+            foreach (string monitorId in RotationTargets())
+            {
+                WallpaperSet set = scene.For(SceneWallpapers.BaseId(monitorId));
+
+                if (!WallpaperRotation.IsDue(set, now)) continue;
+                if (!WallpaperRotation.Advance(set, now)) continue;
+
+                Log.Info($"wallpaper rotated for {theme} ({DescribeMonitor(monitorId)})");
+                changed = true;
+            }
+
+            if (!changed) return;
 
             SettingsStore.SaveDeferred(App.Settings);
-
-            Log.Info($"wallpaper rotated for {theme}: {set.Items.Count} item(s), cursor={set.Cursor}");
             RotationRequested?.Invoke(theme);
         }
         catch (Exception ex)
@@ -63,6 +74,20 @@ public sealed class WallpaperRotationService : IDisposable
             Log.Warn($"wallpaper rotation failed: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// 需要检查轮换的显示器。拿不到壁纸接口时退化成"单个目标"，
+    /// 于是只会推进兜底的那一套——和加多显示器支持之前的行为一致。
+    /// </summary>
+    private static List<string> RotationTargets()
+    {
+        List<string> monitors = DesktopWallpaper.MonitorIds();
+        if (monitors.Count == 0) monitors.Add(string.Empty);
+        return monitors;
+    }
+
+    private static string DescribeMonitor(string monitorId) =>
+        string.IsNullOrEmpty(monitorId) ? "all" : SceneWallpapers.BaseId(monitorId);
 
     public void Dispose()
     {

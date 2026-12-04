@@ -490,10 +490,7 @@ public sealed partial class MainWindow : Window
         // 排队期间用户可能又切了场景,过期的那张就别再贴上去了。
         if ((App.SceneTheme ?? ThemeSwitcher.Current) != theme) return;
 
-        string? path = SceneService.CurrentWallpaper(theme);
-        if (string.IsNullOrWhiteSpace(path)) return;
-
-        ThemeSwitcher.ApplyWallpaper(path);
+        ThemeSwitcher.ApplySceneWallpapers(App.Settings.WallpapersFor(theme));
     }
 
     public TrayIconRect? TryGetTrayBounds() => _tray.TryTrayBounds();

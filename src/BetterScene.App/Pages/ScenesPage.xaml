@@ -69,6 +69,10 @@
 
                         <tk:SettingsCard Header="壁纸">
                             <StackPanel Spacing="6" MinWidth="260" MaxWidth="380">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="适用范围" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="LightWallpaperTargetBox" MinWidth="170" SelectionChanged="OnLightTargetChanged" />
+                                </StackPanel>
                                 <ListView x:Name="LightWallpaperList"
                                           SelectionMode="None"
                                           MaxHeight="150"
@@ -103,6 +107,7 @@
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <Button Content="添加…" Click="OnAddLightWallpapers" />
                                     <Button Content="换一张" Click="OnNextLightWallpaper" />
+                                    <Button x:Name="LightFollowAllButton" Content="跟随全部" Click="OnFollowAllLight" />
                                 </StackPanel>
                             </StackPanel>
                         </tk:SettingsCard>
@@ -154,6 +159,10 @@
 
                         <tk:SettingsCard Header="壁纸">
                             <StackPanel Spacing="6" MinWidth="260" MaxWidth="380">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="适用范围" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="DarkWallpaperTargetBox" MinWidth="170" SelectionChanged="OnDarkTargetChanged" />
+                                </StackPanel>
                                 <ListView x:Name="DarkWallpaperList"
                                           SelectionMode="None"
                                           MaxHeight="150"
@@ -188,6 +197,7 @@
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <Button Content="添加…" Click="OnAddDarkWallpapers" />
                                     <Button Content="换一张" Click="OnNextDarkWallpaper" />
+                                    <Button x:Name="DarkFollowAllButton" Content="跟随全部" Click="OnFollowAllDark" />
                                 </StackPanel>
                             </StackPanel>
                         </tk:SettingsCard>

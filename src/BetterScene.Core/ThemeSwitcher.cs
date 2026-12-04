@@ -52,7 +52,7 @@ public static class ThemeSwitcher
     private const uint SPIF_SENDWININICHANGE = 0x02;
     private const uint BroadcastTimeoutMs = 5000;
 
-    private sealed record Request(SystemTheme Theme, string? Wallpaper, string? ThemeFile, bool ApplyThemeWallpaper);
+    private sealed record Request(SystemTheme Theme, SceneWallpapers Wallpapers, string? ThemeFile, bool ApplyThemeWallpaper);
 
     private static readonly object QueueGate = new();
     private static Request? _pending;
@@ -171,23 +171,23 @@ public static class ThemeSwitcher
         }
     }
 
-    public static void Enqueue(SystemTheme theme, string? wallpaper, int delayMs = 0)
+    public static void Enqueue(SystemTheme theme, SceneWallpapers wallpapers, int delayMs = 0)
     {
-        EnqueueCore(new Request(theme, wallpaper, null, ApplyThemeWallpaper: false), delayMs);
+        EnqueueCore(new Request(theme, wallpapers, null, ApplyThemeWallpaper: false), delayMs);
     }
 
     /// <summary>
     /// 应用主题文件。
     ///
-    /// <paramref name="wallpaper"/> 是场景里自定义的壁纸:它优先于主题文件自带的壁纸,
-    /// 非空时会在主题文件应用完成之后覆盖上去。
+    /// <paramref name="wallpapers"/> 是场景的壁纸配置（含按显示器覆盖）：只要有配置，
+    /// 就会在主题文件应用完成之后压上去，主题文件只负责强调色与明暗。
     ///
-    /// <paramref name="applyThemeWallpaper"/> 只在没有自定义壁纸时才有意义——
-    /// 决定是否沿用主题文件里打包的那张壁纸。跟随系统模式传 false,表示完全不动壁纸。
+    /// <paramref name="applyThemeWallpaper"/> 只在没有任何自定义壁纸时才有意义——
+    /// 决定是否沿用主题文件里打包的那张壁纸。跟随系统模式传 false，表示不碰壁纸。
     /// </summary>
-    public static void EnqueueTheme(SystemTheme theme, string themeFile, string? wallpaper, bool applyThemeWallpaper, int delayMs = 0)
+    public static void EnqueueTheme(SystemTheme theme, string themeFile, SceneWallpapers wallpapers, bool applyThemeWallpaper, int delayMs = 0)
     {
-        EnqueueCore(new Request(theme, wallpaper, themeFile, applyThemeWallpaper), delayMs);
+        EnqueueCore(new Request(theme, wallpapers, themeFile, applyThemeWallpaper), delayMs);
     }
 
     private static void EnqueueCore(Request request, int delayMs)
@@ -315,27 +315,14 @@ public static class ThemeSwitcher
             if (!result.Success)
             {
                 Log.Warn($"apply theme file failed: {result.Error}");
-
-                if (!string.IsNullOrWhiteSpace(request.Wallpaper))
-                {
-                    ApplyWallpaper(request.Wallpaper!);
-                }
             }
             else
             {
                 EnsurePersonalize(request.Theme);
-
-                // 自定义壁纸优先:主题文件应用成功后,用它覆盖主题文件自带的壁纸。
-                if (!string.IsNullOrWhiteSpace(request.Wallpaper))
-                {
-                    ApplyWallpaper(request.Wallpaper!);
-                }
             }
         }
-        else if (!string.IsNullOrWhiteSpace(request.Wallpaper))
-        {
-            ApplyWallpaper(request.Wallpaper!);
-        }
+
+        ApplySceneWallpapers(request.Wallpapers);
 
         ScheduleRepair();
     }
@@ -420,6 +407,28 @@ public static class ThemeSwitcher
             Log.Error(ex, $"set system theme failed ({theme})");
             return false;
         }
+    }
+
+    /// <summary>
+    /// 把场景壁纸落到桌面。
+    ///
+    /// 能按显示器分别设就分开设（外接屏和内屏可以不同）；接口不可用或没有可用图时，
+    /// 退回"全局一张"的 <c>SPI_SETDESKWALLPAPER</c>，行为与本改动之前一致。
+    /// </summary>
+    public static void ApplySceneWallpapers(SceneWallpapers wallpapers)
+    {
+        if (wallpapers is null || !wallpapers.HasAny()) return;
+
+        if (WallpaperApplier.ApplyPerMonitor(wallpapers) > 0) return;
+
+        string? fallback = WallpaperRotation.Current(wallpapers.All);
+        if (string.IsNullOrWhiteSpace(fallback))
+        {
+            Log.Warn("apply wallpapers: no usable image");
+            return;
+        }
+
+        ApplyWallpaper(fallback);
     }
 
     public static bool ApplyWallpaper(string path)

@@ -1,4 +1,5 @@
 using BetterScene.Core;
+using BetterScene.Core.Displays;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Storage.Pickers;
@@ -26,11 +27,17 @@ public sealed class WallpaperEntry
 
 /// <summary>
 /// 场景页：只管「浅色/深色各自用什么主题和壁纸」。
-/// 自动切换的规则不在这里，避免一页塞两套心智模型。
+///
+/// 壁纸可以只配「全部显示器」一套，也可以给某台显示器单独配一套
+/// （「适用范围」下拉）。轮换设置作用于当前选中的那一个范围。
 /// </summary>
 public sealed partial class ScenesPage : Page
 {
     private bool _syncing;
+
+    /// <summary>当前选中的壁纸适用范围：空串 = 全部显示器，否则是显示器 Id。</summary>
+    private string _lightTarget = string.Empty;
+    private string _darkTarget = string.Empty;
 
     public ScenesPage()
     {
@@ -45,32 +52,124 @@ public sealed partial class ScenesPage : Page
 
     private void Load()
     {
-        _syncing = true;
-
         UseThemeFileSwitch.IsOn = App.Settings.UseThemeFiles;
+
+        _syncing = true;
         ReloadThemeLists();
-
-        LoadSet(SystemTheme.Light);
-        LoadSet(SystemTheme.Dark);
-
+        PopulateTargets(SystemTheme.Light);
+        PopulateTargets(SystemTheme.Dark);
         _syncing = false;
+
+        RefreshSetView(SystemTheme.Light);
+        RefreshSetView(SystemTheme.Dark);
     }
 
-    private void LoadSet(SystemTheme theme)
+    // ---------------- 取值范围 ----------------
+
+    private void PopulateTargets(SystemTheme theme)
     {
-        WallpaperSet set = SetFor(theme);
+        ComboBox box = TargetBoxFor(theme);
+        string current = TargetFor(theme);
 
-        RefreshSetView(theme);
+        box.Items.Clear();
+        box.Items.Add(new ComboBoxItem { Content = "全部显示器", Tag = string.Empty });
 
-        ToggleSwitch rotate = RotateFor(theme);
-        rotate.IsOn = set.Rotate;
+        foreach (DisplayTarget target in DisplayBus.Current)
+        {
+            box.Items.Add(new ComboBoxItem { Content = DescribeTarget(target), Tag = target.Id });
+        }
 
-        PopulateIntervals(IntervalFor(theme), set.IntervalMinutes);
-        PopulateOrders(OrderFor(theme), set.Order);
+        ComboBoxItem? match = box.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(item => (string?)item.Tag == current);
 
-        IntervalFor(theme).IsEnabled = set.Rotate;
-        OrderFor(theme).IsEnabled = set.Rotate;
+        // 选中的显示器被拔掉了：退回"全部"。
+        if (match is null)
+        {
+            SetTarget(theme, string.Empty);
+            match = (ComboBoxItem)box.Items[0];
+        }
+
+        box.SelectedItem = match;
     }
+
+    private static string DescribeTarget(DisplayTarget target)
+    {
+        string name = !string.IsNullOrWhiteSpace(target.FriendlyName) ? target.FriendlyName
+            : !string.IsNullOrWhiteSpace(target.Model) ? target.Model
+            : target.GdiName;
+
+        return $"{name} ({target.GdiName})";
+    }
+
+    private void OnLightTargetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing) return;
+
+        SetTarget(SystemTheme.Light, SelectedTarget(LightWallpaperTargetBox));
+        RefreshSetView(SystemTheme.Light);
+    }
+
+    private void OnDarkTargetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing) return;
+
+        SetTarget(SystemTheme.Dark, SelectedTarget(DarkWallpaperTargetBox));
+        RefreshSetView(SystemTheme.Dark);
+    }
+
+    private static string SelectedTarget(ComboBox box) =>
+        (box.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+
+    private string TargetFor(SystemTheme theme) =>
+        theme == SystemTheme.Dark ? _darkTarget : _lightTarget;
+
+    private void SetTarget(SystemTheme theme, string id)
+    {
+        if (theme == SystemTheme.Dark) _darkTarget = id;
+        else _lightTarget = id;
+    }
+
+    private ComboBox TargetBoxFor(SystemTheme theme) =>
+        theme == SystemTheme.Dark ? DarkWallpaperTargetBox : LightWallpaperTargetBox;
+
+    // ---------------- 集合解析 ----------------
+
+    private static SceneWallpapers SceneFor(SystemTheme theme) => App.Settings.WallpapersFor(theme);
+
+    /// <summary>列表里展示的集合：该屏没有独立配置时显示"全部"那一套。</summary>
+    private static WallpaperSet DisplaySet(SystemTheme theme, string target)
+    {
+        SceneWallpapers scene = SceneFor(theme);
+        return target.Length == 0 ? scene.All : scene.For(target);
+    }
+
+    /// <summary>
+    /// 要写入的集合。第一次给某台屏配置时，以"全部"的当前配置为起点建一份覆盖——
+    /// 这样用户是从现状开始改，而不是从空白开始。
+    /// </summary>
+    private static WallpaperSet EditableSet(SystemTheme theme, string target)
+    {
+        SceneWallpapers scene = SceneFor(theme);
+        if (target.Length == 0) return scene.All;
+
+        if (!scene.ByDisplay.TryGetValue(target, out WallpaperSet? set))
+        {
+            set = Clone(scene.All);
+            scene.ByDisplay[target] = set;
+        }
+
+        return set;
+    }
+
+    private static WallpaperSet Clone(WallpaperSet source) => new()
+    {
+        Items = new List<string>(source.Items),
+        Rotate = source.Rotate,
+        IntervalMinutes = source.IntervalMinutes,
+        Order = source.Order,
+        Cursor = source.Cursor,
+        LastChangeUtc = source.LastChangeUtc,
+    };
 
     private ListView ListFor(SystemTheme theme) => theme == SystemTheme.Dark ? DarkWallpaperList : LightWallpaperList;
 
@@ -80,8 +179,7 @@ public sealed partial class ScenesPage : Page
 
     private ComboBox OrderFor(SystemTheme theme) => theme == SystemTheme.Dark ? DarkOrderBox : LightOrderBox;
 
-    private static WallpaperSet SetFor(SystemTheme theme) =>
-        theme == SystemTheme.Dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers;
+    private Button FollowAllFor(SystemTheme theme) => theme == SystemTheme.Dark ? DarkFollowAllButton : LightFollowAllButton;
 
     // ---------------- 列表 ----------------
 
@@ -112,8 +210,30 @@ public sealed partial class ScenesPage : Page
         return entries;
     }
 
-    private void RefreshSetView(SystemTheme theme) =>
-        ListFor(theme).ItemsSource = BuildEntries(SetFor(theme));
+    private void RefreshSetView(SystemTheme theme)
+    {
+        WallpaperSet set = DisplaySet(theme, TargetFor(theme));
+
+        ListFor(theme).ItemsSource = BuildEntries(set);
+
+        _syncing = true;
+        try
+        {
+            RotateFor(theme).IsOn = set.Rotate;
+            PopulateIntervals(IntervalFor(theme), set.IntervalMinutes);
+            PopulateOrders(OrderFor(theme), set.Order);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+
+        IntervalFor(theme).IsEnabled = set.Rotate;
+        OrderFor(theme).IsEnabled = set.Rotate;
+
+        bool overridden = SceneFor(theme).HasOverride(TargetFor(theme));
+        FollowAllFor(theme).IsEnabled = overridden;
+    }
 
     private static void PopulateIntervals(ComboBox box, int minutes)
     {
@@ -165,7 +285,7 @@ public sealed partial class ScenesPage : Page
             IReadOnlyList<string> picked = await PickManyAsync();
             if (picked.Count == 0) return;
 
-            WallpaperSet set = SetFor(theme);
+            WallpaperSet set = EditableSet(theme, TargetFor(theme));
             bool added = false;
 
             foreach (string path in picked)
@@ -197,7 +317,7 @@ public sealed partial class ScenesPage : Page
     {
         if (sender is not Button button || button.Tag is not int index) return;
 
-        WallpaperRotation.RemoveAt(SetFor(theme), index);
+        WallpaperRotation.RemoveAt(EditableSet(theme, TargetFor(theme)), index);
 
         App.SaveSettings();
         RefreshSetView(theme);
@@ -210,13 +330,35 @@ public sealed partial class ScenesPage : Page
 
     private void NextWallpaper(SystemTheme theme)
     {
-        if (!WallpaperRotation.Advance(SetFor(theme), DateTime.UtcNow)) return;
+        if (!WallpaperRotation.Advance(EditableSet(theme, TargetFor(theme)), DateTime.UtcNow)) return;
 
         App.SaveSettings();
         RefreshSetView(theme);
 
         // 只换壁纸，不动明暗与主题文件。
         App.Main?.ApplyWallpaperRotation(theme);
+    }
+
+    private void OnFollowAllLight(object sender, RoutedEventArgs e) => FollowAll(SystemTheme.Light);
+
+    private void OnFollowAllDark(object sender, RoutedEventArgs e) => FollowAll(SystemTheme.Dark);
+
+    /// <summary>丢掉这台屏的独立配置，改用「全部显示器」的那一套。</summary>
+    private void FollowAll(SystemTheme theme)
+    {
+        string target = TargetFor(theme);
+        if (target.Length == 0) return;
+
+        SceneFor(theme).ByDisplay.Remove(target);
+
+        SetTarget(theme, string.Empty);
+        _syncing = true;
+        TargetBoxFor(theme).SelectedIndex = 0;
+        _syncing = false;
+
+        App.SaveSettings();
+        RefreshSetView(theme);
+        ApplyFor(theme);
     }
 
     // ---------------- 轮换设置 ----------------
@@ -229,7 +371,7 @@ public sealed partial class ScenesPage : Page
     {
         if (_syncing) return;
 
-        WallpaperSet set = SetFor(theme);
+        WallpaperSet set = EditableSet(theme, TargetFor(theme));
         set.Rotate = RotateFor(theme).IsOn;
 
         // 刚打开轮换时把基准时间设为现在：先保持当前这张，一个间隔之后再换。
@@ -252,7 +394,7 @@ public sealed partial class ScenesPage : Page
     {
         if (_syncing) return;
 
-        WallpaperSet set = SetFor(theme);
+        WallpaperSet set = EditableSet(theme, TargetFor(theme));
         set.IntervalMinutes = SelectedInterval(IntervalFor(theme));
 
         // 间隔改了就从现在重新计时，免得刚改完立刻被判定到期。
@@ -269,7 +411,7 @@ public sealed partial class ScenesPage : Page
     {
         if (_syncing) return;
 
-        SetFor(theme).Order = SelectedOrder(OrderFor(theme));
+        EditableSet(theme, TargetFor(theme)).Order = SelectedOrder(OrderFor(theme));
         App.SaveSettings();
     }
 

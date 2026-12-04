@@ -101,25 +101,18 @@ public static class SceneService
         App.ApplyThemeImmediate(theme);
 
         string themeFile = theme == SystemTheme.Dark ? App.Settings.DarkThemeFile : App.Settings.LightThemeFile;
-        string? wallpaper = CurrentWallpaper(theme);
+        SceneWallpapers wallpapers = App.Settings.WallpapersFor(theme);
 
         if (App.Settings.UseThemeFiles && !string.IsNullOrWhiteSpace(themeFile))
         {
             // 自定义壁纸优先于主题文件自带的壁纸:设了就用它,没设才沿用主题文件里的那张。
-            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpaper, string.IsNullOrWhiteSpace(wallpaper), ApplyDelayMs);
+            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpapers, applyThemeWallpaper: !wallpapers.HasAny(), ApplyDelayMs);
             return true;
         }
 
-        ThemeSwitcher.Enqueue(theme, wallpaper, ApplyDelayMs);
+        ThemeSwitcher.Enqueue(theme, wallpapers, ApplyDelayMs);
         return true;
     }
-
-    /// <summary>该明暗场景当前该用的那张壁纸(失效项会被跳过),没有则返回 null。</summary>
-    public static string? CurrentWallpaper(SystemTheme theme) =>
-        WallpaperRotation.Current(theme == SystemTheme.Dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers);
-
-    public static WallpaperSet WallpapersFor(SystemTheme theme) =>
-        theme == SystemTheme.Dark ? App.Settings.DarkWallpapers : App.Settings.LightWallpapers;
 
     public static void Toggle()
     {
@@ -135,18 +128,18 @@ public static class SceneService
         App.ApplyThemeImmediate(theme);
 
         string themeFile = theme == SystemTheme.Dark ? App.Settings.DarkThemeFile : App.Settings.LightThemeFile;
-        string? wallpaper = CurrentWallpaper(theme);
+        SceneWallpapers wallpapers = App.Settings.WallpapersFor(theme);
 
         if (App.Settings.UseThemeFiles && !string.IsNullOrWhiteSpace(themeFile))
         {
             // 应用主题文件(不带它自带的壁纸),再把自定义壁纸压上去(如果有)。
-            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpaper, applyThemeWallpaper: false, delayMs: ApplyDelayMs);
+            ThemeSwitcher.EnqueueTheme(theme, themeFile, wallpapers, applyThemeWallpaper: false, delayMs: ApplyDelayMs);
             return true;
         }
 
-        if (string.IsNullOrWhiteSpace(wallpaper)) return false;
+        if (!wallpapers.HasAny()) return false;
 
-        ThemeSwitcher.Enqueue(theme, wallpaper, ApplyDelayMs);
+        ThemeSwitcher.Enqueue(theme, wallpapers, ApplyDelayMs);
         return true;
     }
 
