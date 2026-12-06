@@ -60,9 +60,10 @@ internal static class SlideMath
 ///    逐帧 SetWindowPos 必须在独立线程上跑。
 /// 2. <b>必须可打断</b>。用户随时会反向点击，新请求直接接管，
 ///    起点取窗口的<b>真实</b>位置，否则反向瞬间会跳一截。
-/// 3. <b>不能刷满合成器</b>。高刷屏上 DwmFlush 每 4–5ms 就返回，
-///    按它逐帧移动窗口等于每秒两百多次位移，Mica/亚克力的背景采样
-///    跟着重算两百多次，帧率反而掉下来。所以固定按 120fps 出帧。
+/// 3. <b>不能无节制刷合成器</b>。高刷屏上按 DwmFlush 每一帧都移动，
+///    等于每秒几百次位移，Mica/亚克力的背景采样跟着重算。出帧率因此
+///    限定为「与显示器刷新率同频、上限 <see cref="MaxFrameRate"/>」：
+///    低于刷新率会让一步跨越多个刷新周期、出现阶梯感，高于刷新率只是浪费。
 ///
 /// 位置一律由单调时钟插值算出，不靠"每帧加固定步长"：
 /// 某一帧因为系统忙而迟到时，下一帧会自动补上，画面不会整体变慢。
@@ -75,8 +76,23 @@ internal sealed class WindowSlider : IDisposable
     private const uint SWP_NOOWNERZORDER = 0x0200;
     private const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
-    private const int MaxFrameRate = 120;
-    private const double FrameIntervalMs = 1000.0 / MaxFrameRate;
+    /// <summary>
+    /// 动画出帧上限。实际帧率取「窗口所在显示器的刷新率」，不超过这个值。
+    ///
+    /// 之前写死 120fps。在 200/240Hz 屏上，窗口每秒只移动 120 次，等于每一步
+    /// 跨越近两个刷新周期，肉眼能看到阶梯感；改为与刷新率同频后，同一段位移
+    /// 的步距减半、明显更顺，而合成器帧率没有下降
+    /// （CompositionTarget.Rendering 实测仍是满刷新）。
+    /// </summary>
+    private const int MaxFrameRate = 240;
+
+    /// <summary>取窗口所在显示器的刷新率作为出帧率，失败时退回 120。</summary>
+    private int ResolveFrameRate()
+    {
+        int hz = WindowChrome.MonitorRefreshRate(_hwnd);
+        if (hz <= 0) return 120;
+        return Math.Min(hz, MaxFrameRate);
+    }
 
     /// <summary>
     /// 打断后最短时长。
@@ -250,6 +266,10 @@ internal sealed class WindowSlider : IDisposable
         double ratio = reference > 0 ? Math.Min(1.0, distance / reference) : 1.0;
         int effective = Math.Clamp((int)Math.Round(durationMs * ratio), MinDurationMs, durationMs);
 
+        // 与显示器同频出帧：窗口每一步都落在一次刷新上，位移才均匀。
+        // 低于刷新率会让步距变大、出现阶梯感；高于刷新率只是浪费。
+        double frameIntervalMs = 1000.0 / ResolveFrameRate();
+
         _ = timeBeginPeriod(1);
         try
         {
@@ -285,7 +305,7 @@ internal sealed class WindowSlider : IDisposable
                 ApplyFrame(rect, async: true, sizeFixed);
 
                 frame++;
-                double nextDeadline = Math.Min(effective, frame * FrameIntervalMs);
+                double nextDeadline = Math.Min(effective, frame * frameIntervalMs);
                 double wait = nextDeadline - clock.Elapsed.TotalMilliseconds;
 
                 if (wait > 1.0)

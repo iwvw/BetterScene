@@ -21,9 +21,11 @@ public sealed partial class FlyoutWindow : Window
     /// <summary>
     /// 展开/收起时长。
     ///
-    /// 260ms 是能看清整段位移的长度：180ms 在 200Hz 屏上只有十几帧，
-    /// 眼睛跟不上，观感就是"闪一下出现"。再长（300ms 以上）连续点几次
-    /// 会觉得拖沓，因为每次都得等动画跑完才有完整反馈。
+    /// 目标是把「点下去到面板可用」压进 150ms 量级（见 CONTEXT 的展开指标）。
+    /// 实测展开的同步成本已经很低（托盘点到窗口开始滑入约 10ms，XAML 合成器
+    /// 满刷新帧），用户能感知到的等待几乎全在这段滑入动画上：原来 260ms
+    /// 比设计目标长了七成，连续点几次会觉得拖沓。收到 200ms——短到不拖沓，
+    /// 又足够看清一段缓动（再短就只剩"闪一下出现"）。
     ///
     /// 收起比展开略快：收起时用户已经做出了"关掉"的决定，
     /// 拖太久会让人想再点一次。
@@ -31,10 +33,10 @@ public sealed partial class FlyoutWindow : Window
     /// 位移距离短时（打断后反向）<see cref="WindowSlider"/>
     /// 还会按行程比例再缩短一次。
     /// </summary>
-    private const int ShowDurationMs = 260;
-    private const int HideDurationMs = 220;
-    private const int ResizeDurationMs = 240;
-    private const int SnapBackDurationMs = 160;
+    private const int ShowDurationMs = 200;
+    private const int HideDurationMs = 180;
+    private const int ResizeDurationMs = 200;
+    private const int SnapBackDurationMs = 140;
     private const double DragDismissThresholdRatio = 0.28;
 
     private readonly IntPtr _hwnd;

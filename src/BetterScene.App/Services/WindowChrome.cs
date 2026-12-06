@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using BetterScene.Core;
+using BetterScene.Core.Displays;
 
 namespace BetterScene.App.Services;
 
@@ -208,6 +209,38 @@ internal static class WindowChrome
         return GetMonitorInfoW(monitor, ref info) ? info.rcMonitor : default;
     }
 
+    /// <summary>
+    /// 窗口所在显示器当前的刷新率（Hz）。取不到时返回 0。
+    ///
+    /// 面板滑动动画据此决定出帧率：与刷新率同频，窗口每一步才落在一次刷新上，
+    /// 位移均匀；写死 120fps 时在 240Hz 屏上每步跨两个刷新周期，能看到阶梯感。
+    /// </summary>
+    public static int MonitorRefreshRate(IntPtr hwnd)
+    {
+        try
+        {
+            IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero) return 0;
+
+            var info = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+            if (!GetMonitorInfoEx(monitor, ref info)) return 0;
+
+            var target = new DisplayTarget
+            {
+                Id = string.Empty,
+                GdiName = info.szDevice,
+                Description = string.Empty,
+            };
+
+            int hz = DisplayModeControl.Read(target)?.RefreshRate ?? 0;
+            return hz is >= 24 and <= 500 ? hz : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MONITORINFO
     {
@@ -215,6 +248,19 @@ internal static class WindowChrome
         public RectNative rcMonitor;
         public RectNative rcWork;
         public int dwFlags;
+    }
+
+    /// <summary>带 GDI 设备名的监视器信息，szDevice 形如 \\.\DISPLAY1。</summary>
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEX
+    {
+        public int cbSize;
+        public RectNative rcMonitor;
+        public RectNative rcWork;
+        public int dwFlags;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
     }
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
@@ -405,6 +451,9 @@ internal static class WindowChrome
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")]
+    private static extern bool GetMonitorInfoEx(IntPtr monitor, ref MONITORINFOEX info);
 }
 
 internal static class DpiLayout
