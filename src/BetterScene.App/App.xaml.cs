@@ -64,6 +64,7 @@ public partial class App : Application
             Log.Error(e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString()), "unhandled domain exception");
 
         Settings = SettingsStore.Load();
+        TaskbarRefresh.RebuildSecondaryEnabled = Settings.FixSecondaryTaskbar;
 
         // 命令行参数优先；没有参数时看设置里是否勾了「启动时最小化到托盘」。
         // --show 是自动更新重启时带的，用来压过"启动时最小化"：更新完得让用户看见程序回来了。

@@ -58,6 +58,7 @@ public static class ThemeSwitcher
     private static Request? _pending;
     private static long _dueMs;
     private static Thread? _worker;
+    private static SystemTheme? _lastApplied;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wParam, string? lParam, uint flags, uint timeout, out IntPtr result);
@@ -279,6 +280,10 @@ public static class ThemeSwitcher
     {
         ThemeChangeOrigin.MarkSelfWrite();
 
+        SystemTheme? previous = _lastApplied;
+        _lastApplied = request.Theme;
+        bool themeChanged = previous.HasValue && previous.Value != request.Theme;
+
         int flag = request.Theme == SystemTheme.Dark ? 0 : 1;
 
         try
@@ -292,9 +297,9 @@ public static class ThemeSwitcher
             Log.Error(ex, "write personalize keys failed");
         }
 
-        ImmersiveColorPolicy.ForceTaskbarRepaint();
         ImmersiveColorPolicy.Refresh();
         bool ok = Broadcast();
+        TaskbarRefresh.Ping();
         Log.Info($"system theme set to {request.Theme} (broadcast={(ok ? "ok" : "failed")})");
 
         if (!ok)
@@ -326,10 +331,10 @@ public static class ThemeSwitcher
 
         ApplySceneWallpapers(request.Wallpapers);
 
-        ScheduleRepair();
+        ScheduleRepair(themeChanged);
     }
 
-    private static void ScheduleRepair()
+    private static void ScheduleRepair(bool themeChanged)
     {
         _ = Task.Run(async () =>
         {
@@ -338,8 +343,14 @@ public static class ThemeSwitcher
                 await Task.Delay(1200).ConfigureAwait(false);
                 ThemeRepair.ReapplyCurrentTheme();
 
-                // 修补完成 = 这一轮主题切换真正结束（重绘、画刷重建、字形缓存
-                // 全部落定）。工作集回收要等这一刻之后才有意义。
+                // 主/副任务栏是两种窗口，副屏那个没有公开 API 能让它重读主题。
+                // 只有让 explorer 重建一次才靠得住，所以明暗真的变了就重建。
+                if (themeChanged && TaskbarRefresh.RebuildSecondaryEnabled)
+                {
+                    await Task.Delay(500).ConfigureAwait(false);
+                    TaskbarRefresh.RebuildSecondaryTaskbars();
+                    TaskbarRefresh.Ping();
+                }
             }
             catch (Exception ex)
             {

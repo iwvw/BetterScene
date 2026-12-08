@@ -50,6 +50,7 @@ public sealed partial class SettingsPage : Page
 
         StartupSwitch.IsOn = App.Settings.StartWithWindows;
         StartMinimizedSwitch.IsOn = App.Settings.StartMinimized;
+        FixTaskbarSwitch.IsOn = App.Settings.FixSecondaryTaskbar;
         TrayIconSwitch.IsOn = App.Settings.ShowTrayIcon;
         OsdPercentSwitch.IsOn = App.Settings.OsdShowPercent;
         AcceleratorBox.Text = App.Settings.GitHubAccelerator;
@@ -280,6 +281,15 @@ public sealed partial class SettingsPage : Page
         if (_syncing) return;
 
         App.Settings.StartMinimized = StartMinimizedSwitch.IsOn;
+        App.SaveSettings();
+    }
+
+    private void OnFixTaskbarToggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncing) return;
+
+        App.Settings.FixSecondaryTaskbar = FixTaskbarSwitch.IsOn;
+        TaskbarRefresh.RebuildSecondaryEnabled = FixTaskbarSwitch.IsOn;
         App.SaveSettings();
     }
 

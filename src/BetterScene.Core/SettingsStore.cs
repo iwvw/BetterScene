@@ -9,6 +9,14 @@ public sealed class AppSettings
     public string BackdropStyle { get; set; } = "Acrylic";
     public bool StartWithWindows { get; set; }
     public bool StartMinimized { get; set; }
+
+    /// <summary>
+    /// 切换明暗主题后重建副屏任务栏。
+    ///
+    /// 副屏任务栏（Shell_SecondaryTrayWnd）经常不跟着换主题，且没有公开 API 能让它
+    /// 重读主题；让 explorer 重建一次是唯一可靠的办法。代价是副屏任务栏会消失约 1 秒。
+    /// </summary>
+    public bool FixSecondaryTaskbar { get; set; } = true;
     public string CloseBehavior { get; set; } = "tray";
     public bool ShowTrayIcon { get; set; } = true;
     public string HotkeyToggleScene { get; set; } = "Ctrl+Alt+D";

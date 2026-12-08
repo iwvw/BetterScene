@@ -48,6 +48,10 @@
                                 <ComboBoxItem Content="纯色" Tag="Solid" />
                             </ComboBox>
                         </tk:SettingsCard>
+                        <tk:SettingsCard Header="修复副屏任务栏主题"
+                                         Description="切换明暗后重建副屏任务栏，强制它跟上主题。副屏任务栏会闪一下。">
+                            <ToggleSwitch x:Name="FixTaskbarSwitch" Toggled="OnFixTaskbarToggled" />
+                        </tk:SettingsCard>
                     </tk:SettingsExpander.Items>
                 </tk:SettingsExpander>
 
