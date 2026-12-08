@@ -47,11 +47,11 @@ public partial class App : Application
     private static IDisposable? _memoryWatchdog;
 
     public App()
-        : this(startMinimized: false)
+        : this(startMinimized: false, forceShow: false)
     {
     }
 
-    public App(bool startMinimized)
+    public App(bool startMinimized, bool forceShow)
     {
         InitializeComponent();
 
@@ -66,7 +66,8 @@ public partial class App : Application
         Settings = SettingsStore.Load();
 
         // 命令行参数优先；没有参数时看设置里是否勾了「启动时最小化到托盘」。
-        bool minimized = startMinimized || Settings.StartMinimized;
+        // --show 是自动更新重启时带的，用来压过"启动时最小化"：更新完得让用户看见程序回来了。
+        bool minimized = !forceShow && (startMinimized || Settings.StartMinimized);
 
         // 最小化启动时界面全程不渲染，允许立即修剪工作集；
         // 正常启动则先标记主窗口活跃，等它真正隐藏后放开。

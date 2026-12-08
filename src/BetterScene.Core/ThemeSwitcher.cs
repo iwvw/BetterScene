@@ -43,8 +43,6 @@ public static class ThemeSwitcher
 {
     private const string PersonalizeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
-    private const string DwmKey = @"Software\Microsoft\Windows\DWM";
-
     private const uint WM_SETTINGCHANGE = 0x001A;
     private const uint WM_THEMECHANGED = 0x031A;
     private const int HWND_BROADCAST = 0xFFFF;
@@ -173,32 +171,6 @@ public static class ThemeSwitcher
         }
     }
 
-    /// <summary>
-    /// 强制外壳重绘任务栏。
-    ///
-    /// Windows 11 上副屏任务栏经常不跟随明暗（详见 <see cref="ImmersiveColorPolicy"/>），
-    /// 社区验证有效的绕法是"把『在开始和任务栏上显示强调色』来回拨一次"。
-    ///
-    /// 这里连写两次（反值 → 原值）、中间不广播：explorer 稍后处理通知时才读注册表，
-    /// 读到的仍是原值，所以正常情况下看不到闪烁，但重绘被触发了。
-    /// 键不存在时（用户从没动过这个选项）直接跳过，不凭空创建。
-    /// </summary>
-    private static void NudgeTaskbarRepaint()
-    {
-        try
-        {
-            using RegistryKey? dwm = Registry.CurrentUser.OpenSubKey(DwmKey, writable: true);
-            if (dwm?.GetValue("ColorPrevalence") is not int current) return;
-
-            dwm.SetValue("ColorPrevalence", current == 0 ? 1 : 0, RegistryValueKind.DWord);
-            dwm.SetValue("ColorPrevalence", current, RegistryValueKind.DWord);
-        }
-        catch (Exception ex)
-        {
-            Log.Debug($"taskbar repaint nudge failed: {ex.Message}");
-        }
-    }
-
     public static void Enqueue(SystemTheme theme, SceneWallpapers wallpapers, int delayMs = 0)
     {
         EnqueueCore(new Request(theme, wallpapers, null, ApplyThemeWallpaper: false), delayMs);
@@ -320,9 +292,8 @@ public static class ThemeSwitcher
             Log.Error(ex, "write personalize keys failed");
         }
 
-        NudgeTaskbarRepaint();
+        ImmersiveColorPolicy.ForceTaskbarRepaint();
         ImmersiveColorPolicy.Refresh();
-
         bool ok = Broadcast();
         Log.Info($"system theme set to {request.Theme} (broadcast={(ok ? "ok" : "failed")})");
 

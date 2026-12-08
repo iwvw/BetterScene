@@ -23,6 +23,9 @@ public static class ThemeRepair
             SystemTheme desired = ThemeSwitcher.Current;
             EnsureRegistry(desired);
 
+            // 延迟修补也做一次"强制重绘 + 颜色策略重估"：
+            // 主题刚切完的那一下 explorer 常常正忙，通知容易丢，这一轮是补刀。
+            ImmersiveColorPolicy.ForceTaskbarRepaint();
             ImmersiveColorPolicy.Refresh();
 
             bool ok = BroadcastAll();

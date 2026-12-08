@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace BetterScene.Core;
 
@@ -18,6 +19,8 @@ public static class ImmersiveColorPolicy
 {
     private const int RefreshOrdinal = 104;
 
+    private const string DwmKey = @"Software\Microsoft\Windows\DWM";
+
     private static readonly object Gate = new();
     private static RefreshDelegate? _refresh;
     private static bool _probed;
@@ -32,6 +35,32 @@ public static class ImmersiveColorPolicy
         catch (Exception ex)
         {
             Log.Debug($"immersive color refresh failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 强制任务栏重绘。
+    ///
+    /// Windows 11 上副屏任务栏经常不跟随明暗（见本类说明），社区验证有效的绕法是
+    /// "把『在开始和任务栏上显示强调色』来回拨一次"。这里连写两次（反值 → 原值）、
+    /// 中间不广播：explorer 稍后处理通知时才读注册表，读到的仍是原值，
+    /// 所以正常情况下看不到闪烁，但重绘被触发了。
+    ///
+    /// 键不存在时（用户从没动过这个选项）直接跳过，不凭空创建。
+    /// </summary>
+    public static void ForceTaskbarRepaint()
+    {
+        try
+        {
+            using RegistryKey? dwm = Registry.CurrentUser.OpenSubKey(DwmKey, writable: true);
+            if (dwm?.GetValue("ColorPrevalence") is not int current) return;
+
+            dwm.SetValue("ColorPrevalence", current == 0 ? 1 : 0, RegistryValueKind.DWord);
+            dwm.SetValue("ColorPrevalence", current, RegistryValueKind.DWord);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"taskbar repaint nudge failed: {ex.Message}");
         }
     }
 

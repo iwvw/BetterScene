@@ -166,8 +166,26 @@ public static class UpdateService
     private static string WriteUpdateScript(string zip, string workDir)
     {
         string app = AppContext.BaseDirectory.TrimEnd('\\');
-        string extract = Path.Combine(workDir, "extract");
         string script = Path.Combine(workDir, "update.cmd");
+
+        string body = BuildUpdateScript(zip, workDir, app);
+
+        // 必须无 BOM:cmd.exe 对带 BOM 的批处理首行会解析失败。
+        File.WriteAllText(script, body, new UTF8Encoding(false));
+        return script;
+    }
+
+    /// <summary>
+    /// 生成更新批处理的内容（抽出来是为了能单测——这段脚本踩过一次大坑）。
+    ///
+    /// <b>绝不要在这里生成带裸括号的 echo 文本</b>：`if ( ... & echo xx (flat) failed )`
+    /// 这种写法会让 cmd 报 "xxx was unexpected at this time" 并<b>中止整个脚本</b>，
+    /// 表现就是"文件更新完了、程序再也没被重启起来"。所以需要条件分支时用 goto，
+    /// 不要用括号块。
+    /// </summary>
+    public static string BuildUpdateScript(string zip, string workDir, string app)
+    {
+        string extract = Path.Combine(workDir, "extract");
 
         var sb = new StringBuilder();
         sb.AppendLine("@echo off");
@@ -178,23 +196,33 @@ public static class UpdateService
         sb.AppendLine("if not errorlevel 1 ( timeout /t 1 /nobreak >nul & goto WAIT )");
 
         sb.AppendLine($"powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '{zip}' -DestinationPath '{extract}' -Force\"");
-        sb.AppendLine($"if errorlevel 1 echo expand-archive failed >> \"%~dp0update-failed.log\"");
+        sb.AppendLine($"if errorlevel 1 echo expand-archive-failed >> \"%~dp0update-failed.log\"");
+        sb.AppendLine("echo %DATE% %TIME% expanded >> \"%~dp0update.log\"");
 
         // 压缩包里是一个 BetterScene 文件夹，robocopy 从它覆盖到程序目录。
         sb.AppendLine($"robocopy \"{extract}\\BetterScene\" \"{app}\" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul");
-        sb.AppendLine($"if errorlevel 8 echo robocopy failed >> \"%~dp0update-failed.log\"");
+        sb.AppendLine($"if errorlevel 8 echo robocopy-failed >> \"%~dp0update-failed.log\"");
+        sb.AppendLine("echo %DATE% %TIME% copied >> \"%~dp0update.log\"");
 
         // 兜底：如果压缩包是散落的文件（没有外层文件夹），再直接从 extract 覆盖一次。
-        sb.AppendLine($"if exist \"{extract}\\{AppExeName}\" ( robocopy \"{extract}\" \"{app}\" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul & if errorlevel 8 echo robocopy (flat) failed >> \"%~dp0update-failed.log\" )");
+        //
+        // 这里刻意用 goto 而不是 if ( ... )：批处理的括号块里只要出现裸括号
+        // （比如 echo 文本里写 "(flat)"），cmd 就会解析失败并中止整个脚本——
+        // 表现为"文件更新了但程序再也没被重启起来"。
+        sb.AppendLine($"if not exist \"{extract}\\{AppExeName}\" goto SKIPFLAT");
+        sb.AppendLine($"robocopy \"{extract}\" \"{app}\" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul");
+        sb.AppendLine(":SKIPFLAT");
 
-        sb.AppendLine($"rmdir /s /q \"{extract}\"");
+        sb.AppendLine($"rmdir /s /q \"{extract}\" 2>nul");
         sb.AppendLine($"del /f /q \"{zip}\" >nul 2>&1");
-        sb.AppendLine($"start \"\" \"{app}\\{AppExeName}\"");
+
+        // 重启时带上 --show：即使设置了「启动时最小化」，也把窗口显示出来——
+        // 否则用户只看到托盘，会以为程序没有被启动。
+        sb.AppendLine($"start \"\" /D \"{app}\" \"{app}\\{AppExeName}\" --show");
+        sb.AppendLine("echo %DATE% %TIME% restart-issued >> \"%~dp0update.log\"");
         sb.AppendLine("del \"%~f0\"");
 
-        // 必须无 BOM:cmd.exe 对带 BOM 的批处理首行会解析失败。
-        File.WriteAllText(script, sb.ToString(), new UTF8Encoding(false));
-        return script;
+        return sb.ToString();
     }
 
     /// <summary>清理历史更新下载，避免临时目录越堆越大。</summary>

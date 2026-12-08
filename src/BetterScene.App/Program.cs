@@ -34,12 +34,18 @@ public static class Program
             string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a, "/minimized", StringComparison.OrdinalIgnoreCase));
 
+        // 自动更新重启时会带 --show：即使设置了「启动时最小化」，也要把窗口显示出来，
+        // 否则用户看不出程序已经回来了。
+        bool forceShow = args.Any(a =>
+            string.Equals(a, "--show", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "/show", StringComparison.OrdinalIgnoreCase));
+
         ComWrappersSupport.InitializeComWrappers();
         Application.Start(_ =>
         {
             var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
             SynchronizationContext.SetSynchronizationContext(context);
-            new App(startMinimized);
+            new App(startMinimized, forceShow);
         });
 
         GC.KeepAlive(_instanceMutex);
