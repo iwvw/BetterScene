@@ -10,10 +10,10 @@ namespace BetterScene.Core;
 public readonly record struct UpdateInfo(
     bool HasUpdate,
     string LatestVersion,
-    string PortableUrl,
+    string DownloadUrl,
     string ReleaseUrl,
     string Notes,
-    string ChecksumsUrl)
+    string DownloadDigest)
 {
     public static UpdateInfo None => new(false, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
 }
@@ -21,10 +21,15 @@ public readonly record struct UpdateInfo(
 /// <summary>
 /// 通过 GitHub Releases 检查并自更新。
 ///
-/// 形态：BetterScene 是自包含应用（带 coreclr.dll），目前只有便携版 zip。
-/// 自更新的做法是「等本进程退出 → 解压覆盖程序目录 → 重启」，
-/// 用户数据在 %LocalAppData%\BetterScene，覆盖不会动到它。
+/// 两种形态走两条路（与 Momomi 的做法一致）：
+/// <list type="bullet">
+/// <item><b>安装版</b>（目录里有 <c>unins000.exe</c>）：下载 <c>-setup.exe</c>，
+/// 静默跑安装器（<c>/VERYSILENT</c>）。由安装器负责替换文件、更新卸载记录，
+/// 比"解压 zip 覆盖"可靠得多。</item>
+/// <item><b>便携版</b>：下载 <c>-portable.zip</c>，等进程退出后解压覆盖程序目录。</item>
+/// </list>
 ///
+/// 用户数据在 %LocalAppData%\BetterScene，两条路都不会动到它。
 /// 所有网络请求都走镜像链（自定义加速前缀优先，末尾空串表示直连兜底），
 /// 任何失败都静默返回 None，不影响主流程。
 /// </summary>
@@ -33,6 +38,9 @@ public static class UpdateService
     private const string Repo = "iwvw/BetterScene";
 
     private const string AppExeName = "BetterScene.exe";
+
+    /// <summary>显示器工作进程。它活着会锁住 worker\ 下的文件，更新前必须一起等它退出。</summary>
+    private const string WorkerExeName = "BetterScene.Displays.exe";
 
     /// <summary>镜像前缀链，末尾空串表示直连兜底。</summary>
     private static readonly string[] Mirrors =
@@ -49,6 +57,13 @@ public static class UpdateService
     /// <summary>当前是否为安装版（Inno 会在安装目录放 unins000.exe）。</summary>
     public static bool IsInstalled =>
         File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+
+    /// <summary>
+    /// 合并版还是分离版。合并版自带 Windows App SDK 运行时（含 Microsoft.ui.xaml.dll），
+    /// 分离版没有。自更新要按实际形态挑对应产物，挑错会装成一个跑不起来的包。
+    /// </summary>
+    public static bool IsMerged =>
+        File.Exists(Path.Combine(AppContext.BaseDirectory, "Microsoft.ui.xaml.dll"));
 
     /// <summary>查询最新 Release。任何失败都返回 None。</summary>
     public static async Task<(UpdateInfo Info, bool Ok)> TryCheckAsync(string? accelerator = null,
@@ -84,12 +99,10 @@ public static class UpdateService
             if (latest.Length == 0) return (UpdateInfo.None, false);
             if (CompareVersions(latest, CurrentVersion()) <= 0) return (UpdateInfo.None, true);
 
-            string portable = FindPortableAsset(root, latest);
-            if (string.IsNullOrWhiteSpace(portable)) return (UpdateInfo.None, true);
+            (string download, string digest) = FindDownloadAsset(root, latest);
+            if (string.IsNullOrWhiteSpace(download)) return (UpdateInfo.None, true);
 
-            string checksums = FindChecksumsAsset(root);
-
-            return (new UpdateInfo(true, latest, portable, releaseUrl, notes, checksums), true);
+            return (new UpdateInfo(true, latest, download, releaseUrl, notes, digest), true);
         }
         catch
         {
@@ -113,7 +126,7 @@ public static class UpdateService
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(info.PortableUrl)) return false;
+            if (string.IsNullOrWhiteSpace(info.DownloadUrl)) return false;
 
             string version = info.LatestVersion;
             string workDir = Path.Combine(Path.GetTempPath(), "BetterScene", $"update-{version}");
@@ -123,21 +136,40 @@ public static class UpdateService
 
             string target = Path.Combine(
                 workDir,
-                Path.GetFileName(new Uri(info.PortableUrl).AbsolutePath));
+                Path.GetFileName(new Uri(info.DownloadUrl).AbsolutePath));
 
             string? downloaded = await DownloadWithMirrorsAsync(
-                info.PortableUrl, target, accelerator, progress, token);
+                info.DownloadUrl, target, accelerator, progress, token);
 
             if (downloaded is null) return false;
 
-            // 有校验和就强制校验,不一致直接丢弃,绝不解压执行被篡改的包。
-            if (!await VerifyChecksumAsync(info, accelerator, downloaded, token).ConfigureAwait(false))
+            // GitHub 会给每个产物一个 sha256 摘要,对不上直接丢弃,
+            // 绝不安包装被篡改的包。
+            if (!await VerifyDigestAsync(downloaded, info.DownloadDigest, token).ConfigureAwait(false))
             {
                 try { File.Delete(downloaded); } catch { }
                 return false;
             }
 
-            string script = WriteUpdateScript(downloaded, workDir);
+            // 便携版在退出前就用 C# 解压好，脚本只负责 robocopy：
+            // 不再依赖 powershell 的 Expand-Archive（它会受 PSModulePath 影响，
+            // 某些环境下直接报 ExtractToDirectory 重载找不到而解压失败）。
+            if (!IsInstalled)
+            {
+                string extractDir = Path.Combine(workDir, "extract");
+                try
+                {
+                    if (Directory.Exists(extractDir)) Directory.Delete(extractDir, recursive: true);
+                    ZipFile.ExtractToDirectory(downloaded, extractDir, overwriteFiles: true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "update: extract portable zip failed");
+                    return false;
+                }
+            }
+
+            string script = WriteUpdateScript(downloaded, workDir, IsInstalled);
 
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
@@ -160,15 +192,15 @@ public static class UpdateService
     }
 
     /// <summary>
-    /// 等待本进程退出 → 解压覆盖程序目录 → 重启。
+    /// 等待本进程退出 → 更新程序目录 → 重启。
     /// 只覆盖程序文件，用户配置在 %LocalAppData% 不受影响。
     /// </summary>
-    private static string WriteUpdateScript(string zip, string workDir)
+    private static string WriteUpdateScript(string download, string workDir, bool installed)
     {
         string app = AppContext.BaseDirectory.TrimEnd('\\');
         string script = Path.Combine(workDir, "update.cmd");
 
-        string body = BuildUpdateScript(zip, workDir, app);
+        string body = BuildUpdateScript(download, workDir, app, installed);
 
         // 必须无 BOM:cmd.exe 对带 BOM 的批处理首行会解析失败。
         File.WriteAllText(script, body, new UTF8Encoding(false));
@@ -178,12 +210,21 @@ public static class UpdateService
     /// <summary>
     /// 生成更新批处理的内容（抽出来是为了能单测——这段脚本踩过一次大坑）。
     ///
+    /// 两条路：
+    /// <list type="bullet">
+    /// <item><paramref name="installed"/> = true：静默跑安装器
+    /// （<c>/VERYSILENT /NORESTART /DIR=...</c>）。这条是 Momomi 验证过的做法：
+    /// 让安装器自己替换文件、更新卸载记录，比解压覆盖稳。</item>
+    /// <item>false：把已解压好的便携包内容 robocopy 覆盖过去
+    /// （解压在 <see cref="ApplyAsync"/> 里用 C# 做，不依赖 PowerShell）。</item>
+    /// </list>
+    ///
     /// <b>绝不要在这里生成带裸括号的 echo 文本</b>：`if ( ... & echo xx (flat) failed )`
     /// 这种写法会让 cmd 报 "xxx was unexpected at this time" 并<b>中止整个脚本</b>，
     /// 表现就是"文件更新完了、程序再也没被重启起来"。所以需要条件分支时用 goto，
     /// 不要用括号块。
     /// </summary>
-    public static string BuildUpdateScript(string zip, string workDir, string app)
+    public static string BuildUpdateScript(string download, string workDir, string app, bool installed)
     {
         string extract = Path.Combine(workDir, "extract");
 
@@ -191,30 +232,45 @@ public static class UpdateService
         sb.AppendLine("@echo off");
         sb.AppendLine("chcp 65001 >nul");
 
+        // 主进程和显示器工作进程都要等：worker 活着会锁住自己那份文件，
+        // 安装器/robocopy 都替换不掉，结果是"更新了但没完全更新"。
         sb.AppendLine(":WAIT");
         sb.AppendLine($"tasklist /FI \"IMAGENAME eq {AppExeName}\" 2>nul | find /I \"{AppExeName}\" >nul");
         sb.AppendLine("if not errorlevel 1 ( timeout /t 1 /nobreak >nul & goto WAIT )");
+        sb.AppendLine($"tasklist /FI \"IMAGENAME eq {WorkerExeName}\" 2>nul | find /I \"{WorkerExeName}\" >nul");
+        sb.AppendLine("if not errorlevel 1 ( timeout /t 1 /nobreak >nul & goto WAIT )");
 
-        sb.AppendLine($"powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '{zip}' -DestinationPath '{extract}' -Force\"");
-        sb.AppendLine($"if errorlevel 1 echo expand-archive-failed >> \"%~dp0update-failed.log\"");
-        sb.AppendLine("echo %DATE% %TIME% expanded >> \"%~dp0update.log\"");
+        sb.AppendLine("echo %DATE% %TIME% begin >> \"%~dp0update.log\"");
 
-        // 压缩包里是一个 BetterScene 文件夹，robocopy 从它覆盖到程序目录。
-        sb.AppendLine($"robocopy \"{extract}\\BetterScene\" \"{app}\" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul");
-        sb.AppendLine($"if errorlevel 8 echo robocopy-failed >> \"%~dp0update-failed.log\"");
-        sb.AppendLine("echo %DATE% %TIME% copied >> \"%~dp0update.log\"");
+        if (installed)
+        {
+            // /DIR 显式指向当前目录：安装器默认会沿用上次安装位置，
+            // 但写死更保险，避免升级时又装出一份到别处。
+            sb.AppendLine($"\"{download}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"{app}\" /LOG=\"%~dp0install.log\"");
+            sb.AppendLine("if errorlevel 1 echo installer-failed >> \"%~dp0update-failed.log\"");
+            sb.AppendLine("echo %DATE% %TIME% installed >> \"%~dp0update.log\"");
+            sb.AppendLine($"del /f /q \"{download}\" >nul 2>&1");
+        }
+        else
+        {
+            // 解压已经在进程退出前用 C# 做完了（见 ApplyAsync），这里只管覆盖。
+            // 压缩包里是一个 BetterScene 文件夹，robocopy 从它覆盖到程序目录。
+            sb.AppendLine($"robocopy \"{extract}\\BetterScene\" \"{app}\" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul");
+            sb.AppendLine($"if errorlevel 8 echo robocopy-failed >> \"%~dp0update-failed.log\"");
+            sb.AppendLine("echo %DATE% %TIME% copied >> \"%~dp0update.log\"");
 
-        // 兜底：如果压缩包是散落的文件（没有外层文件夹），再直接从 extract 覆盖一次。
-        //
-        // 这里刻意用 goto 而不是 if ( ... )：批处理的括号块里只要出现裸括号
-        // （比如 echo 文本里写 "(flat)"），cmd 就会解析失败并中止整个脚本——
-        // 表现为"文件更新了但程序再也没被重启起来"。
-        sb.AppendLine($"if not exist \"{extract}\\{AppExeName}\" goto SKIPFLAT");
-        sb.AppendLine($"robocopy \"{extract}\" \"{app}\" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul");
-        sb.AppendLine(":SKIPFLAT");
+            // 兜底：如果压缩包是散落的文件（没有外层文件夹），再直接从 extract 覆盖一次。
+            //
+            // 这里刻意用 goto 而不是 if ( ... )：批处理的括号块里只要出现裸括号
+            // （比如 echo 文本里写 "(flat)"），cmd 就会解析失败并中止整个脚本——
+            // 表现为"文件更新了但程序再也没被重启起来"。
+            sb.AppendLine($"if not exist \"{extract}\\{AppExeName}\" goto SKIPFLAT");
+            sb.AppendLine($"robocopy \"{extract}\" \"{app}\" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul");
+            sb.AppendLine(":SKIPFLAT");
 
-        sb.AppendLine($"rmdir /s /q \"{extract}\" 2>nul");
-        sb.AppendLine($"del /f /q \"{zip}\" >nul 2>&1");
+            sb.AppendLine($"rmdir /s /q \"{extract}\" 2>nul");
+            sb.AppendLine($"del /f /q \"{download}\" >nul 2>&1");
+        }
 
         // 重启时带上 --show：即使设置了「启动时最小化」，也把窗口显示出来——
         // 否则用户只看到托盘，会以为程序没有被启动。
@@ -251,20 +307,26 @@ public static class UpdateService
         }
     }
 
-    /// <summary>在 Release 资产里找便携版 zip。</summary>
-    private static string FindPortableAsset(JsonElement release, string version)
+    /// <summary>
+    /// 挑这次要下载的产物：安装版取 <c>-setup.exe</c>、便携版取 <c>-portable.zip</c>，
+    /// 并按合并/分离版区分。顺带取出 GitHub 给的 sha256 摘要（可能为空）。
+    /// </summary>
+    private static (string Url, string Digest) FindDownloadAsset(JsonElement release, string version)
     {
         if (!release.TryGetProperty("assets", out JsonElement assets)
             || assets.ValueKind != JsonValueKind.Array)
         {
-            return string.Empty;
+            return (string.Empty, string.Empty);
         }
 
         string arch = Arch;
+        string variant = IsMerged ? "merged" : "split";
+        string kind = IsInstalled ? "-setup.exe" : "-portable.zip";
 
-        // 优先匹配规范命名，其次退化为「含架构 + 以 -portable.zip 结尾」。
-        string exact = $"BetterScene-{version}-{arch}-portable.zip";
-        string fallback = string.Empty;
+        // 优先精确命名，其次退化为「含架构 + 以对应后缀结尾」。
+        string exact = $"BetterScene-{version}-{arch}-{variant}{kind}";
+        string fallbackUrl = string.Empty;
+        string fallbackDigest = string.Empty;
 
         foreach (JsonElement asset in assets.EnumerateArray())
         {
@@ -276,71 +338,52 @@ public static class UpdateService
                 ? u.GetString() ?? string.Empty
                 : string.Empty;
 
+            string digest = asset.TryGetProperty("digest", out JsonElement d) && d.ValueKind == JsonValueKind.String
+                ? d.GetString() ?? string.Empty
+                : string.Empty;
+
             if (string.IsNullOrWhiteSpace(url)) continue;
 
-            if (name.Equals(exact, StringComparison.OrdinalIgnoreCase)) return url;
+            if (name.Equals(exact, StringComparison.OrdinalIgnoreCase)) return (url, digest);
 
-            if (string.IsNullOrEmpty(fallback)
+            if (string.IsNullOrEmpty(fallbackUrl)
                 && name.Contains(arch, StringComparison.OrdinalIgnoreCase)
-                && name.EndsWith("-portable.zip", StringComparison.OrdinalIgnoreCase))
+                && name.EndsWith(kind, StringComparison.OrdinalIgnoreCase))
             {
-                fallback = url;
+                fallbackUrl = url;
+                fallbackDigest = digest;
             }
         }
 
-        return fallback;
+        return (fallbackUrl, fallbackDigest);
     }
 
-    /// <summary>找发布里的校验和文件(可选)。有就校验,没有则跳过并记日志。</summary>
-    private static string FindChecksumsAsset(JsonElement release)
+    /// <summary>
+    /// 用 GitHub 给的摘要文件校验下载内容。摘要为空或算法不认识时跳过（记日志）。
+    /// </summary>
+    private static async Task<bool> VerifyDigestAsync(string file, string digest, CancellationToken token)
     {
-        if (!release.TryGetProperty("assets", out JsonElement assets)
-            || assets.ValueKind != JsonValueKind.Array)
+        if (string.IsNullOrWhiteSpace(digest))
         {
-            return string.Empty;
-        }
-
-        foreach (JsonElement asset in assets.EnumerateArray())
-        {
-            string name = asset.TryGetProperty("name", out JsonElement n) ? n.GetString() ?? string.Empty : string.Empty;
-            if (!name.Equals("checksums.txt", StringComparison.OrdinalIgnoreCase) &&
-                !name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) &&
-                !name.Equals("checksums.sha256", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            return asset.TryGetProperty("browser_download_url", out JsonElement u)
-                ? u.GetString() ?? string.Empty
-                : string.Empty;
-        }
-
-        return string.Empty;
-    }
-
-    private static async Task<bool> VerifyChecksumAsync(
-        UpdateInfo info, string? accelerator, string file, CancellationToken token)
-    {
-        if (string.IsNullOrWhiteSpace(info.ChecksumsUrl))
-        {
-            // 发布里没有校验和:只能放弃校验。留一条痕迹,便于后续补齐发布流程。
-            Log.Warn("update: release has no checksums asset, integrity check skipped");
+            Log.Warn("update: release asset has no digest, integrity check skipped");
             return true;
         }
 
-        string? text = await GetStringWithMirrorsAsync(info.ChecksumsUrl, accelerator, token).ConfigureAwait(false);
-        if (text is null)
+        string algorithm = "sha256";
+        string expected = digest.Trim();
+
+        int colon = expected.IndexOf(':');
+        if (colon >= 0)
         {
-            Log.Warn("update: checksums download failed");
-            return false;
+            algorithm = expected[..colon].Trim().ToLowerInvariant();
+            expected = expected[(colon + 1)..].Trim();
         }
 
-        string fileName = Path.GetFileName(file);
-        string expected = FindHashEntry(text, fileName);
-        if (expected.Length == 0)
+        if (expected.Length == 0) return true;
+
+        if (algorithm != "sha256")
         {
-            // 校验和文件里没有该条目的映射:不阻断更新(命名差异很常见),只记日志。
-            Log.Warn($"update: checksums has no entry for {fileName}, integrity check skipped");
+            Log.Warn($"update: unsupported digest algorithm '{algorithm}', integrity check skipped");
             return true;
         }
 
@@ -348,31 +391,12 @@ public static class UpdateService
 
         if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
         {
-            Log.Error($"update: checksum mismatch for {fileName} expected={expected} actual={actual}");
+            Log.Error($"update: digest mismatch for {Path.GetFileName(file)} expected={expected} actual={actual}");
             return false;
         }
 
-        Log.Info($"update: checksum verified for {fileName}");
+        Log.Info($"update: digest verified for {Path.GetFileName(file)}");
         return true;
-    }
-
-    private static string FindHashEntry(string checksums, string fileName)
-    {
-        foreach (string raw in checksums.Split('\n'))
-        {
-            string line = raw.Trim();
-            if (line.Length == 0) continue;
-
-            string[] parts = line.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 2) continue;
-
-            string name = parts[1].TrimStart('*').Trim().Replace('\\', '/');
-            int slash = name.LastIndexOf('/');
-            if (slash >= 0) name = name[(slash + 1)..];
-            if (name.Equals(fileName, StringComparison.OrdinalIgnoreCase)) return parts[0].Trim();
-        }
-
-        return string.Empty;
     }
 
     private static async Task<string> ComputeSha256Async(string file, CancellationToken token)

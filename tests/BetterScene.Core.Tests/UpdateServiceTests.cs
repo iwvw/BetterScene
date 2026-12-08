@@ -57,6 +57,6 @@ public class UpdateServiceTests
 
         Assert.False(none.HasUpdate);
         Assert.Empty(none.LatestVersion);
-        Assert.Empty(none.PortableUrl);
+        Assert.Empty(none.DownloadUrl);
     }
 }
