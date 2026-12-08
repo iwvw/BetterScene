@@ -420,6 +420,10 @@ public sealed partial class MainWindow : Window
         // 系统唤醒后 3.5 秒（宽限期过后），再安全地为新拓扑执行一次预热
         _ = Task.Delay(3500).ContinueWith(_ =>
         {
+            // 睡眠期间如果按计划切过主题，唤醒后任务栏（尤其是副屏）往往还是旧的：
+            // 这里补一次"重读注册表 + 重新广播 + 强制重估颜色策略"，把它拉回来。
+            ThemeRepair.ReapplyCurrentTheme();
+
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
                 if (_flyout is null || _flyout.IsVisible) return;

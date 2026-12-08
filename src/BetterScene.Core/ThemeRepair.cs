@@ -23,6 +23,8 @@ public static class ThemeRepair
             SystemTheme desired = ThemeSwitcher.Current;
             EnsureRegistry(desired);
 
+            ImmersiveColorPolicy.Refresh();
+
             bool ok = BroadcastAll();
             Log.Info($"theme repair broadcast for {desired} ({(ok ? "ok" : "failed")})");
             return ok;
