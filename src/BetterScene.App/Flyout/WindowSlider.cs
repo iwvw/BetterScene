@@ -74,25 +74,8 @@ internal sealed class WindowSlider : IDisposable
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_NOOWNERZORDER = 0x0200;
+    private const uint SWP_NOSENDCHANGING = 0x0400;
     private const uint SWP_ASYNCWINDOWPOS = 0x4000;
-
-    /// <summary>
-    /// 动画出帧上限。实际帧率取「窗口所在显示器的刷新率」，不超过这个值。
-    ///
-    /// 之前写死 120fps。在 200/240Hz 屏上，窗口每秒只移动 120 次，等于每一步
-    /// 跨越近两个刷新周期，肉眼能看到阶梯感；改为与刷新率同频后，同一段位移
-    /// 的步距减半、明显更顺，而合成器帧率没有下降
-    /// （CompositionTarget.Rendering 实测仍是满刷新）。
-    /// </summary>
-    private const int MaxFrameRate = 240;
-
-    /// <summary>取窗口所在显示器的刷新率作为出帧率，失败时退回 120。</summary>
-    private int ResolveFrameRate()
-    {
-        int hz = WindowChrome.MonitorRefreshRate(_hwnd);
-        if (hz <= 0) return 120;
-        return Math.Min(hz, MaxFrameRate);
-    }
 
     /// <summary>
     /// 打断后最短时长。
@@ -266,15 +249,18 @@ internal sealed class WindowSlider : IDisposable
         double ratio = reference > 0 ? Math.Min(1.0, distance / reference) : 1.0;
         int effective = Math.Clamp((int)Math.Round(durationMs * ratio), MinDurationMs, durationMs);
 
-        // 与显示器同频出帧：窗口每一步都落在一次刷新上，位移才均匀。
-        // 低于刷新率会让步距变大、出现阶梯感；高于刷新率只是浪费。
-        double frameIntervalMs = 1000.0 / ResolveFrameRate();
-
         _ = timeBeginPeriod(1);
         try
         {
+            // 先对齐到一次 DWM VSync 再启动计时器：
+            // 1. 吸收工作线程刚唤醒/GPU 刚退出空闲态的首次同步延迟，避免吃掉动画前段缓动；
+            // 2. 之后每帧由 DwmFlush() 与合成器 VSync 1:1 同步，自动匹配 60/120/144/240Hz
+            //    刷新率，消除 Thread.Sleep 与刷新率相位错开导致的微卡顿，同时在低性能设备
+            //    上获得天然背压，不会把异步消息队列刷爆。
+            WaitNextVSync();
+
             var clock = Stopwatch.StartNew();
-            int frame = 0;
+            RectInt32 lastRect = from;
 
             while (true)
             {
@@ -302,23 +288,14 @@ internal sealed class WindowSlider : IDisposable
                     (int)Math.Round(from.Width + dw * eased),
                     (int)Math.Round(from.Height + dh * eased));
 
-                ApplyFrame(rect, async: true, sizeFixed);
-
-                frame++;
-                double nextDeadline = Math.Min(effective, frame * frameIntervalMs);
-                double wait = nextDeadline - clock.Elapsed.TotalMilliseconds;
-
-                if (wait > 1.0)
+                if (rect.X != lastRect.X || rect.Y != lastRect.Y
+                    || rect.Width != lastRect.Width || rect.Height != lastRect.Height)
                 {
-                    Thread.Sleep((int)Math.Round(wait));
+                    ApplyFrame(rect, async: true, sizeFixed);
+                    lastRect = rect;
                 }
-                else
-                {
-                    // 落后于帧计划时不要空转：空转会让后面的帧全部挤在一起，
-                    // 动画看起来是"前半段卡、后半段瞬移"。
-                    // 让出一小段时间，把节奏拉回来。
-                    Thread.Sleep(1);
-                }
+
+                WaitNextVSync();
             }
         }
         finally
@@ -327,12 +304,29 @@ internal sealed class WindowSlider : IDisposable
         }
     }
 
+    private static void WaitNextVSync()
+    {
+        long start = Stopwatch.GetTimestamp();
+        int hr = DwmFlush();
+        if (hr != 0)
+        {
+            Thread.Sleep(4);
+            return;
+        }
+
+        double elapsedMs = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+        if (elapsedMs < 1.5)
+        {
+            Thread.Sleep(4);
+        }
+    }
+
     /// <summary>
     /// 应用一帧。
     ///
-    /// 中间帧一律带 <c>SWP_ASYNCWINDOWPOS</c>：同步的 SetWindowPos 会
-    /// SendMessage 到窗口所属线程，UI 线程只要正在排版（展开首帧正是最忙的时候）
-    /// 就会把这个线程一起堵住，表现是动画一顿一顿。
+    /// 中间帧一律带 <c>SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING</c>：
+    /// 同步的 SetWindowPos 会 SendMessage 到窗口所属线程，UI 线程只要正在排版
+    /// 就会把这个线程一起堵住；跳过 WM_WINDOWPOSCHANGING 可把每帧消息开销减半。
     ///
     /// 整段动画尺寸不变时（纯位移，即展开/收起）再带上 <c>SWP_NOSIZE</c>：
     /// 每次都声明同一个尺寸仍会让窗口走一遍 size 变更流程，
@@ -341,11 +335,14 @@ internal sealed class WindowSlider : IDisposable
     private void ApplyFrame(RectInt32 rect, bool async, bool sizeFixed)
     {
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        if (async) flags |= SWP_ASYNCWINDOWPOS;
+        if (async) flags |= SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING;
         if (sizeFixed) flags |= SWP_NOSIZE;
 
         _ = SetWindowPos(_hwnd, IntPtr.Zero, rect.X, rect.Y, rect.Width, rect.Height, flags);
     }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);

@@ -59,6 +59,10 @@ public sealed partial class FlyoutWindow : Window
     private int _dragStartCursorY;
     private bool _closing;
 
+    private int _showGeneration;
+    private EventHandler<object>? _pendingFirstFrame;
+    private DispatcherQueueTimer? _firstFrameFallback;
+
     private long _lastWarmMs = MonoClock.Never;
 
     /// <summary>
@@ -72,10 +76,6 @@ public sealed partial class FlyoutWindow : Window
     private int _anchorY;
 
     public event Action? SettingsRequested;
-
-    /// <summary>退场动画结束后触发。不用 <c>Closed</c> 这个名字，
-    /// 它会遮蔽 <see cref="Window.Closed"/>，语义也不同（窗口只是隐藏，不销毁）。</summary>
-    public event EventHandler? Hidden;
 
     public FlyoutWindow()
     {
@@ -384,16 +384,70 @@ public sealed partial class FlyoutWindow : Window
             {
                 _heightDip = (int)Math.Ceiling(Math.Max(_contentHeightDip, MinHeightDip));
                 _targetRect = ComputeTargetRect();
+                _appWindow.MoveAndResize(SlideMath.Hidden(_targetRect, SlideDirection.BottomUp));
             }
         }
 
-        // 用上次的高度立刻开滑。内容几乎不会在两次展开之间变，
-        // 真变了后面还有一次尺寸修正。
-        _slider.Animate(_targetRect, AnimationSettings.Scale(ShowDurationMs), easeIn: false, OnShownSettled);
+        // 等 XAML/DWM 提交完首帧再起表滑入：冷启动或长时间静止后
+        // Show() 可能触发缺页、D3D 交换链唤醒、亚克力首帧采样（50-200ms），
+        // 立刻起表会把这段耗时直接吃进 EaseOut 前段，表现为一卡一卡或瞬移。
+        // 数据刷新与重测放到 OnShownSettled（滑入完成后），避免动画中途抢占 UI 线程。
+        StartSlideAfterFirstFrame();
         RestartAutoHideTimer();
+    }
 
-        // 重活排到当前消息之后：此时窗口已经在屏幕上、动画已经在跑。
-        _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, PrepareContent);
+    private void StartSlideAfterFirstFrame()
+    {
+        CancelPendingFirstFrame();
+        int gen = ++_showGeneration;
+
+        void BeginSlide()
+        {
+            if (gen != _showGeneration || _closing || !_wantVisible || !_windowShown) return;
+            CancelPendingFirstFrame();
+            WindowChrome.PlaceBelowTaskbar(_hwnd);
+            _slider.Animate(_targetRect, AnimationSettings.Scale(ShowDurationMs), easeIn: false, OnShownSettled);
+        }
+
+        _pendingFirstFrame = (_, _) => BeginSlide();
+        CompositionTarget.Rendering += _pendingFirstFrame;
+
+        _firstFrameFallback ??= CreateFirstFrameFallback();
+        _firstFrameFallback.Stop();
+        _firstFrameFallback.Interval = TimeSpan.FromMilliseconds(120);
+        _firstFrameFallback.Start();
+    }
+
+    private DispatcherQueueTimer CreateFirstFrameFallback()
+    {
+        DispatcherQueueTimer timer = DispatcherQueue.CreateTimer();
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (_pendingFirstFrame is null) return;
+            if (_closing || !_wantVisible || !_windowShown)
+            {
+                CancelPendingFirstFrame();
+                return;
+            }
+
+            CancelPendingFirstFrame();
+            WindowChrome.PlaceBelowTaskbar(_hwnd);
+            _slider.Animate(_targetRect, AnimationSettings.Scale(ShowDurationMs), easeIn: false, OnShownSettled);
+        };
+        return timer;
+    }
+
+    private void CancelPendingFirstFrame()
+    {
+        _showGeneration++;
+        if (_pendingFirstFrame is not null)
+        {
+            CompositionTarget.Rendering -= _pendingFirstFrame;
+            _pendingFirstFrame = null;
+        }
+        _firstFrameFallback?.Stop();
     }
 
     /// <summary>
@@ -437,6 +491,7 @@ public sealed partial class FlyoutWindow : Window
     /// <summary>已经在屏幕上（可能正在收起）：直接反向滑回去。</summary>
     private void AnimateToShown()
     {
+        CancelPendingFirstFrame();
         if (!_windowShown)
         {
             ShowFromHidden();
@@ -463,13 +518,14 @@ public sealed partial class FlyoutWindow : Window
     {
         if (!_wantVisible) return;
 
-        // 滑入过程中布局才真正完成，这时才知道内容需要多高。
-        // 如果和滑入用的高度不一致，补一次尺寸修正，否则内容会被裁掉。
-        ApplyContentSize(_contentHeightDip);
+        // 滑入动画结束后再刷新数据、重排与修正高度，
+        // 避免 HDR/显示模式探测与布局风暴叠加在滑入动画上导致掉帧。
+        PrepareContent();
     }
 
     private void AnimateToHidden()
     {
+        CancelPendingFirstFrame();
         Panel.SetWindowSettled(false);
         StopAutoHideTimer();
 
@@ -536,7 +592,7 @@ public sealed partial class FlyoutWindow : Window
             IntPtr foreground = WindowChrome.GetForegroundWindow();
 
             _appWindow.MoveAndResize(offscreen);
-            _appWindow.Show();
+            _appWindow.Show(false);
 
             if (foreground != IntPtr.Zero && WindowChrome.GetForegroundWindow() == _hwnd)
             {
@@ -695,6 +751,7 @@ public sealed partial class FlyoutWindow : Window
     private void OnDragStarted()
     {
         if (!_windowShown) return;
+        CancelPendingFirstFrame();
         _slider.Cancel();
         _dragging = true;
         _dragStartRect = WindowChrome.GetCurrentRect(_hwnd);
@@ -733,35 +790,16 @@ public sealed partial class FlyoutWindow : Window
 
     private void DismissFromDrag(RectInt32 current)
     {
+        CancelPendingFirstFrame();
         _wantVisible = false;
+        Panel.SetWindowSettled(false);
+        StopAutoHideTimer();
         WindowChrome.PlaceBelowTaskbar(_hwnd);
 
+        // 拖拽收起同样隐藏复用窗口，不再销毁重建：
+        // 销毁后下次点击托盘要重新走完整 WinUI 3 窗口构造 + XAML 解析 + 首帧着色器编译。
         _slider.Animate(SlideMath.Hidden(current, SlideDirection.BottomUp),
-            AnimationSettings.Scale(HideDurationMs), easeIn: true, () =>
-        {
-            // 动画已跑完、回调排队的瞬间用户又点开了面板:不能把新显示的面板收起销毁。
-            if (_wantVisible) return;
-
-            _appWindow.Hide();
-            _windowShown = false;
-            _targetRect = ComputeTargetRect();
-            _appWindow.MoveAndResize(_targetRect);
-
-            // 拖动关闭走的是另一条路径，同样要摘掉活动标记。
-            // 这条路径会销毁窗口，工作集可以立刻交还。
-            MemoryTrimmer.EndActivity(ActivitySources.Flyout);
-            MemoryTrimmer.TryTrim("flyout dismissed");
-
-            // 这条路径会把 _flyout 置空（MainWindow 的 Hidden 订阅），
-            // 之后不会有人再引用这个窗口，必须销毁，
-            // 否则 AppWindow / XAML 树 / HWND 全部留下，关一次泄漏一个窗口。
-            //
-            // 延后到下一个消息循环再销毁：现在正处在 WindowSlider 的
-            // 动画回调里，同帧 Dispose 那个 slider 会把它自己的回调链拆掉。
-            _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, CloseFlyout);
-
-            Hidden?.Invoke(this, EventArgs.Empty);
-        });
+            AnimationSettings.Scale(HideDurationMs), easeIn: true, OnHiddenSettled);
     }
 
     private void SnapBackFromDrag(RectInt32 current)
@@ -799,6 +837,8 @@ public sealed partial class FlyoutWindow : Window
     {
         if (_closing) return;
         _closing = true;
+        CancelPendingFirstFrame();
+        _firstFrameFallback = null;
 
         // 必须先退订静态事件：它会持有这个窗口实例，
         // 之后任何窗口的 DPI 变化都会回调到已销毁的对象上。

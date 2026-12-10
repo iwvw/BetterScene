@@ -440,12 +440,12 @@ public sealed partial class MainWindow : Window
     private FlyoutWindow CreateFlyout()
     {
         var flyout = new FlyoutWindow();
+        MemoryTrimmer.SetKeepWarm(true);
         flyout.SettingsRequested += () =>
         {
             ShowAndActivate();
             NavView.SelectedItem = NavView.SettingsItem;
         };
-        flyout.Hidden += (_, _) => _flyout = null;
         return flyout;
     }
 
@@ -775,7 +775,7 @@ public sealed partial class MainWindow : Window
         if (NavFrame.Content is null) return;
 
         ReleasePageContent();
-        _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, async () =>
+        _ = Task.Run(async () =>
         {
             await Task.Delay(1200).ConfigureAwait(false);
             MemoryTrimmer.CompactAndTrim("tray start");
@@ -823,7 +823,7 @@ public sealed partial class MainWindow : Window
         // 与积压在 BackStack 里的历史页都能离开；随后的 CompactAndTrim 再压实。
         ReleasePageContent();
 
-        _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, async () =>
+        _ = Task.Run(async () =>
         {
             await Task.Delay(1200).ConfigureAwait(false);
             MemoryTrimmer.CompactAndTrim("window hidden");
@@ -851,6 +851,7 @@ public sealed partial class MainWindow : Window
             _tray.Dispose();
             _tray.Show(false);
 
+            MemoryTrimmer.SetKeepWarm(false);
             _flyout?.CloseFlyout();
             _flyout = null;
 

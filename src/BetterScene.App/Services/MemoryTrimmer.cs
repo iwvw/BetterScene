@@ -59,6 +59,18 @@ public static class MemoryTrimmer
     private static readonly object Gate = new();
 
     /// <summary>
+    /// 是否保留托盘入口（迷你面板）的热页。
+    /// 迷你面板与主窗口共用同一批 D3D/XAML 原生页，存活期间跳过 EmptyWorkingSet，
+    /// 避免长时间静止后再次点开面板时触发几十兆软缺页导致卡顿。
+    /// </summary>
+    private static bool _keepWarm;
+
+    public static void SetKeepWarm(bool keep)
+    {
+        lock (Gate) _keepWarm = keep;
+    }
+
+    /// <summary>
     /// 登记为「已打开」的来源。
     ///
     /// 用集合而不是单个 bool：主窗口、mini 面板、OSD 会互相独立地
@@ -175,6 +187,8 @@ public static class MemoryTrimmer
     {
         lock (Gate)
         {
+            if (_keepWarm) return false;
+
             if (!force)
             {
                 if (HasRecentActivity()) return false;
@@ -223,8 +237,17 @@ public static class MemoryTrimmer
     {
         if (IsUiActive) return;
 
+        bool keepWarm;
+        lock (Gate) keepWarm = _keepWarm;
+
         try
         {
+            if (keepWarm)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
+                return;
+            }
+
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
