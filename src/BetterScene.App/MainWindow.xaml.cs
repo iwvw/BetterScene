@@ -337,6 +337,7 @@ public sealed partial class MainWindow : Window
         {
             ShowAndActivate();
             NavView.SelectedItem = NavView.SettingsItem;
+            Navigate(typeof(SettingsPage));
         });
         _tray.LightRequested += () => Dispatch(() => SwitchScene(SystemTheme.Light));
         _tray.DarkRequested += () => Dispatch(() => SwitchScene(SystemTheme.Dark));
@@ -444,7 +445,8 @@ public sealed partial class MainWindow : Window
         flyout.SettingsRequested += () =>
         {
             ShowAndActivate();
-            NavView.SelectedItem = NavView.SettingsItem;
+            if (FindMenuItem("overview") is { } overview) NavView.SelectedItem = overview;
+            Navigate(typeof(OverviewPage));
         };
         flyout.UpdateRequested += () =>
         {
@@ -817,7 +819,10 @@ public sealed partial class MainWindow : Window
 
     private void Navigate(Type pageType)
     {
-        if (NavFrame.CurrentSourcePageType == pageType) return;
+        // ReleasePageContent() 会将 NavFrame.Content 置为 null，但 WinUI 3 不会清空
+        // CurrentSourcePageType；必须同时检查 Content is not null，否则切回同类型页面时
+        // 会直接提前返回导致右侧内容区白屏/空白。
+        if (NavFrame.Content is not null && NavFrame.CurrentSourcePageType == pageType) return;
 
         // 用 SuppressNavigationTransitionInfo 而不是 EntranceNavigationTransitionInfo：
         // 后者会跑一个 300ms 的滑入动画，期间页面还要完成首次布局，

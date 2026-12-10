@@ -152,9 +152,9 @@
             <Button Grid.Column="4"
                     Style="{StaticResource MiniIconButtonStyle}"
                     services:GhostHover.Enabled="True"
-                    ToolTipService.ToolTip="设置"
+                    ToolTipService.ToolTip="打开主页"
                     Click="OnSettingsClick">
-                <FontIcon FontSize="12" Glyph="&#xE713;" />
+                <FontIcon FontSize="12" Glyph="&#xE80F;" />
             </Button>
             <Button Grid.Column="5"
                     Style="{StaticResource MiniIconButtonStyle}"
