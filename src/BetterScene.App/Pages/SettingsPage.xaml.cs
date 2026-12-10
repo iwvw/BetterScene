@@ -1,3 +1,4 @@
+using BetterScene.App.Services;
 using BetterScene.Core;
 using BetterScene.Core.Displays;
 using Microsoft.UI.Xaml;
@@ -68,9 +69,19 @@ public sealed partial class SettingsPage : Page
 
         _syncing = false;
 
-        // 进页面时顺手检查一次更新：用户来看关于页，多半就是想确认版本。
-        _ = CheckForUpdatesQuietAsync();
+        if (!_updateHooked && App.Updates is { } updates)
+        {
+            _updateHooked = true;
+            updates.StateChanged += OnUpdateStateChanged;
+        }
+
+        if (App.Updates is { } coordinator)
+        {
+            ApplyUpdateState(coordinator.State);
+        }
     }
+
+    private bool _updateHooked;
 
     /// <summary>更新检查间隔的可选项。</summary>
     private static readonly (string Label, int Hours)[] UpdateIntervalOptions =
@@ -110,9 +121,7 @@ public sealed partial class SettingsPage : Page
         CheckOnStartupSwitch.IsEnabled = on;
         AutoInstallSwitch.IsEnabled = on;
         UpdateIntervalBox.IsEnabled = on;
-
-        // 自动安装时不弹通知，这个组合没意义，一并置灰。
-        SuppressNotifySwitch.IsEnabled = on && AutoInstallSwitch.IsOn != true;
+        SuppressNotifySwitch.IsEnabled = on;
     }
 
     private void OnAutoCheckUpdateToggled(object sender, RoutedEventArgs e)
@@ -295,10 +304,6 @@ public sealed partial class SettingsPage : Page
 
     // ---------------- 更新 ----------------
 
-    private UpdateInfo _pendingUpdate;
-
-    private bool _updateBusy;
-
     private void OnAcceleratorChanged(object sender, TextChangedEventArgs e)
     {
         if (_syncing) return;
@@ -307,98 +312,120 @@ public sealed partial class SettingsPage : Page
         SettingsStore.SaveDeferred(App.Settings);
     }
 
-    /// <summary>主按钮：没有可用更新时是「检查更新」，检测到更新后变成「立即更新」。</summary>
-    private async void OnUpdateAction(object sender, RoutedEventArgs e) => await RunUpdateActionAsync();
+    private void OnUpdateStateChanged(UpdateState state) => ApplyUpdateState(state);
 
-    private async Task RunUpdateActionAsync()
+    private void ApplyUpdateState(UpdateState state)
     {
-        if (_updateBusy) return;
-        _updateBusy = true;
-        UpdateActionButton.IsEnabled = false;
+        UpdateVersionText.Text = $"v{UpdateService.CurrentVersion()}";
 
-        try
+        string lastChecked = FormatLastChecked(state.LastCheckedUtc);
+        string checkedSuffix = string.IsNullOrEmpty(lastChecked) ? string.Empty : $" · 上次检查 {lastChecked}";
+
+        bool checking = state.Stage == UpdateStage.Checking;
+        bool downloading = state.Stage == UpdateStage.Downloading;
+        bool installing = state.Stage == UpdateStage.Installing;
+
+        UpdateCheckingRing.IsActive = checking;
+        UpdateCheckingRing.Visibility = checking ? Visibility.Visible : Visibility.Collapsed;
+        CheckUpdateButton.IsEnabled = !checking && !downloading && !installing;
+
+        UpdateProgressBar.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        if (downloading) UpdateProgressBar.Value = Math.Clamp(state.Progress * 100, 0, 100);
+
+        switch (state.Stage)
         {
-            if (_pendingUpdate.HasUpdate)
-            {
-                await ApplyUpdateAsync(_pendingUpdate);
-                return;
-            }
+            case UpdateStage.Checking:
+                UpdateSummaryCard.Description = "正在检查 GitHub Releases…";
+                ApplyUpdateButton.Visibility = Visibility.Collapsed;
+                break;
 
-            UpdateStatusText.Text = "正在检查…";
-            UpdateActionButton.Content = "检查更新";
+            case UpdateStage.Available when state.Info.HasUpdate:
+                UpdateSummaryCard.Description = string.IsNullOrEmpty(state.ErrorMessage)
+                    ? $"发现新版本 v{state.Info.LatestVersion}{checkedSuffix}"
+                    : $"发现新版本 v{state.Info.LatestVersion}（{state.ErrorMessage}）";
+                ApplyUpdateButton.Content = "立即更新";
+                ApplyUpdateButton.IsEnabled = true;
+                ApplyUpdateButton.Visibility = Visibility.Visible;
+                break;
 
-            (UpdateInfo info, bool ok) = await UpdateService.TryCheckAsync(App.Settings.GitHubAccelerator);
-            if (!ok)
-            {
-                UpdateStatusText.Text = "检查失败(网络或镜像不可用)";
-                UpdateActionButton.Content = "重试";
-                return;
-            }
+            case UpdateStage.Downloading when state.Info.HasUpdate:
+                UpdateSummaryCard.Description = $"正在下载 v{state.Info.LatestVersion}… {state.Progress * 100:0}%";
+                ApplyUpdateButton.Visibility = Visibility.Collapsed;
+                break;
 
-            _pendingUpdate = info;
-            App.Main?.SyncUpdateBadge(info);
+            case UpdateStage.ReadyToInstall when state.Info.HasUpdate:
+                UpdateSummaryCard.Description = $"v{state.Info.LatestVersion} 已下载并校验完成，随时可重启安装。";
+                ApplyUpdateButton.Content = "重启以更新";
+                ApplyUpdateButton.IsEnabled = true;
+                ApplyUpdateButton.Visibility = Visibility.Visible;
+                break;
 
-            if (!info.HasUpdate)
-            {
-                UpdateStatusText.Text = "已是最新版本";
-                UpdateActionButton.Content = "检查更新";
-                return;
-            }
+            case UpdateStage.Installing:
+                UpdateSummaryCard.Description = "正在拉起更新并重启…";
+                ApplyUpdateButton.Visibility = Visibility.Collapsed;
+                break;
 
-            UpdateStatusText.Text = $"发现新版本 v{info.LatestVersion}";
-            UpdateActionButton.Content = "立即更新";
+            case UpdateStage.Error:
+                UpdateSummaryCard.Description = string.IsNullOrEmpty(state.ErrorMessage)
+                    ? $"检查失败{checkedSuffix}"
+                    : $"{state.ErrorMessage}{checkedSuffix}";
+                ApplyUpdateButton.Visibility = Visibility.Collapsed;
+                break;
+
+            default:
+                UpdateSummaryCard.Description = string.IsNullOrEmpty(lastChecked)
+                    ? "已是最新版本"
+                    : $"已是最新版本 · 上次检查 {lastChecked}";
+                ApplyUpdateButton.Visibility = Visibility.Collapsed;
+                break;
         }
-        catch (Exception ex)
+
+        string skipped = App.Settings.UpdateSkippedVersion;
+        if (!string.IsNullOrWhiteSpace(skipped))
         {
-            Log.Error(ex, "update check failed");
-            UpdateStatusText.Text = "检查失败";
+            SkippedVersionText.Text = $"v{skipped}";
+            SkippedVersionCard.Visibility = Visibility.Visible;
         }
-        finally
+        else
         {
-            _updateBusy = false;
-            UpdateActionButton.IsEnabled = true;
+            SkippedVersionCard.Visibility = Visibility.Collapsed;
         }
     }
 
-    private async Task ApplyUpdateAsync(UpdateInfo info)
+    private static string FormatLastChecked(string rawUtc)
     {
-        var progress = new Progress<double>(p =>
+        if (string.IsNullOrWhiteSpace(rawUtc)) return string.Empty;
+        if (!DateTimeOffset.TryParse(rawUtc, null,
+            System.Globalization.DateTimeStyles.RoundtripKind, out DateTimeOffset parsed))
         {
-            UpdateStatusText.Text = $"下载中 {p:P0}";
-        });
+            return string.Empty;
+        }
 
-        UpdateStatusText.Text = "下载中 0%";
-
-        bool ok = await UpdateService.ApplyAsync(
-            info, App.Settings.GitHubAccelerator, progress);
-
-        if (ok) return;
-
-        // 成功时进程会被更新脚本接管并退出，走不到这里。
-        UpdateStatusText.Text = "更新失败";
-        UpdateActionButton.Content = "立即更新";
+        DateTimeOffset local = parsed.ToLocalTime();
+        return local.Date == DateTimeOffset.Now.Date
+            ? local.ToString("HH:mm")
+            : local.ToString("MM-dd HH:mm");
     }
 
-    /// <summary>启动时静默检查一次，只在发现新版本时改状态文字。</summary>
-    public async Task CheckForUpdatesQuietAsync()
+    private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
-        try
+        if (App.Updates is { } updates)
         {
-            (UpdateInfo info, bool ok) = await UpdateService.TryCheckAsync(App.Settings.GitHubAccelerator);
-            if (!ok) return;
-
-            _pendingUpdate = info;
-            App.Main?.SyncUpdateBadge(info);
-
-            if (!info.HasUpdate) return;
-
-            UpdateStatusText.Text = $"发现新版本 v{info.LatestVersion}";
-            UpdateActionButton.Content = "立即更新";
+            await updates.CheckAsync(manual: true);
         }
-        catch (Exception ex)
+    }
+
+    private async void OnApplyUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (App.Main is { } main)
         {
-            Log.Warn($"background update check failed: {ex.Message}");
+            await main.ShowUpdateDialogAsync();
         }
+    }
+
+    private void OnClearSkippedClick(object sender, RoutedEventArgs e)
+    {
+        App.Updates?.ClearSkip();
     }
 
     private void OnTrayIconToggled(object sender, RoutedEventArgs e)

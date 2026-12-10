@@ -2,15 +2,33 @@ using BetterScene.Core;
 
 namespace BetterScene.App.Services;
 
+public enum UpdateStage
+{
+    Idle,
+    Checking,
+    Available,
+    Downloading,
+    ReadyToInstall,
+    Installing,
+    Error,
+}
+
+public readonly record struct UpdateState(
+    UpdateStage Stage,
+    UpdateInfo Info,
+    double Progress,
+    string ErrorMessage,
+    string LastCheckedUtc)
+{
+    public static UpdateState Initial(string lastCheckedUtc) =>
+        new(UpdateStage.Idle, UpdateInfo.None, 0, string.Empty, lastCheckedUtc);
+}
+
 /// <summary>
-/// 更新检查的调度中枢。
-///
-/// 职责边界：
-/// - 决定「什么时候检查」（启动时 / 距上次超过设定间隔）
-/// - 决定「检查到新版本后做什么」（只提示 / 自动下载安装）
-/// - 记住上次检查时间与用户跳过的版本
-///
-/// 真正的网络与安装动作在 <see cref="UpdateService"/> 里，这里只做编排。
+/// 更新检查与下载的统一状态机（与 Momomi / MechCtrl 对齐）：
+/// - 自动更新开启时仅在后台静默下载校验并停在 <see cref="UpdateStage.ReadyToInstall"/>，
+///   不强行打断用户当前操作；点击胶囊/面板提示/设置页按钮后立即重启完成安装。
+/// - 手动检查/手动更新统一走这里，确保顶栏胶囊、迷你面板与设置页状态完全同步。
 /// </summary>
 public sealed class UpdateCoordinator : IDisposable
 {
@@ -18,66 +36,84 @@ public sealed class UpdateCoordinator : IDisposable
     private Timer? _timer;
     private bool _busy;
     private bool _disposed;
+    private string? _preparedScript;
+    private string? _preparedVersion;
+    private UpdateState _state = UpdateState.Initial(string.Empty);
 
-    /// <summary>检查到新版本时触发（UI 线程）。参数是版本信息。</summary>
-    public event Action<UpdateInfo>? UpdateAvailable;
+    public UpdateState State
+    {
+        get
+        {
+            lock (_gate) return _state;
+        }
+    }
 
-    /// <summary>检查完成但没有更新时触发（UI 线程）。</summary>
+    /// <summary>任意状态变化时在 UI 线程触发。</summary>
+    public event Action<UpdateState>? StateChanged;
+
+    /// <summary>发现新版本（尚未下载）时触发（UI 线程）。第二个参数表示是否弹系统通知。</summary>
+    public event Action<UpdateInfo, bool>? UpdateAvailable;
+
+    /// <summary>后台静默下载完成、已就绪等待重启时触发（UI 线程）。第二个参数表示是否弹系统通知。</summary>
+    public event Action<UpdateInfo, bool>? UpdateReadyToInstall;
+
+    /// <summary>手动检查无更新时触发（UI 线程）。</summary>
     public event Action? UpToDate;
 
-    /// <summary>自动安装即将开始（UI 线程）。</summary>
-    public event Action<UpdateInfo>? AutoInstallStarting;
-
-    /// <summary>检查失败（UI 线程），参数为简短原因。</summary>
+    /// <summary>手动检查失败时触发（UI 线程）。</summary>
     public event Action<string>? CheckFailed;
 
-    /// <summary>程序启动后调用一次：按设置决定是否立即检查，并排好后续周期。</summary>
     public void Start()
     {
         if (_disposed) return;
 
+        SetState(UpdateState.Initial(App.Settings.UpdateLastCheckedUtc));
         ScheduleNextTick();
 
-        if (!App.Settings.AutoCheckUpdate) return;
-        if (!App.Settings.UpdateCheckOnStartup) return;
+        if (!App.Settings.AutoCheckUpdate || !App.Settings.UpdateCheckOnStartup) return;
 
-        // 启动检查稍微延后：让主窗口先完成首屏，
-        // 避免开机时和显示器枚举、主题应用抢网络与 UI 线程。
         _ = Task.Run(async () =>
         {
             await Task.Delay(TimeSpan.FromSeconds(12)).ConfigureAwait(false);
             if (_disposed) return;
-            await CheckAsync(manual: false).ConfigureAwait(false);
+
+            bool ok = await CheckAsync(manual: false).ConfigureAwait(false);
+            if (!ok && !_disposed)
+            {
+                // 开机网络/Wi-Fi 可能尚未就绪，60 秒后静默重试一次。
+                await Task.Delay(TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+                if (!_disposed) await CheckAsync(manual: false).ConfigureAwait(false);
+            }
         });
     }
 
-    /// <summary>设置里改了更新相关选项后调用，重新排期。</summary>
     public void Refresh()
     {
         if (_disposed) return;
         ScheduleNextTick();
     }
 
-    /// <summary>
-    /// 执行一次检查。
-    /// <paramref name="manual"/> = true 表示用户主动点了「检查更新」，
-    /// 此时忽略间隔限制，也忽略「不显示通知」。
-    /// </summary>
-    public async Task CheckAsync(bool manual)
+    /// <summary>执行一次更新检查。返回网络检查是否成功。</summary>
+    public async Task<bool> CheckAsync(bool manual)
     {
-        if (_disposed) return;
+        if (_disposed) return false;
 
         lock (_gate)
         {
-            if (_busy) return;
+            if (_busy) return true;
             _busy = true;
+        }
+
+        UpdateState prev = State;
+        if (manual)
+        {
+            SetState(prev with { Stage = UpdateStage.Checking, ErrorMessage = string.Empty });
         }
 
         try
         {
             AppSettings settings = App.Settings;
-
-            if (!manual && !settings.AutoCheckUpdate) return;
+            if (!manual && !settings.AutoCheckUpdate) return true;
 
             (UpdateInfo info, bool checkOk) = await UpdateService
                 .TryCheckAsync(settings.GitHubAccelerator)
@@ -86,52 +122,62 @@ public sealed class UpdateCoordinator : IDisposable
             if (!checkOk)
             {
                 Log.Warn("update check failed (network/mirrors), keeping last check time");
-                if (manual) App.Ui?.TryEnqueue(() => CheckFailed?.Invoke("检查更新失败"));
-                return;
+                if (manual)
+                {
+                    SetState(prev with { Stage = UpdateStage.Error, ErrorMessage = "检查更新失败，请检查网络或加速源" });
+                    Post(() => CheckFailed?.Invoke("检查更新失败，请检查网络或加速源"));
+                }
+                return false;
             }
 
-            // 无论有没有新版本，都记下检查时间，避免频繁打 GitHub API。
             MarkChecked();
+            string checkedUtc = App.Settings.UpdateLastCheckedUtc;
 
             if (!info.HasUpdate)
             {
-                if (manual) App.Ui?.TryEnqueue(() => UpToDate?.Invoke());
-                return;
+                SetState(new UpdateState(UpdateStage.Idle, UpdateInfo.None, 0, string.Empty, checkedUtc));
+                if (manual) Post(() => UpToDate?.Invoke());
+                return true;
             }
 
-            // 用户明确跳过这个版本，就静默。
             if (!manual &&
                 string.Equals(settings.UpdateSkippedVersion, info.LatestVersion, StringComparison.Ordinal))
             {
                 Log.Info($"update v{info.LatestVersion} skipped by user");
-                return;
+                SetState(new UpdateState(UpdateStage.Idle, UpdateInfo.None, 0, string.Empty, checkedUtc));
+                return true;
             }
+
+            // 如果该版本已经提前下载好，直接保持 ReadyToInstall。
+            if (HasPreparedFor(info.LatestVersion))
+            {
+                SetState(new UpdateState(UpdateStage.ReadyToInstall, info, 1.0, string.Empty, checkedUtc));
+                return true;
+            }
+
+            SetState(new UpdateState(UpdateStage.Available, info, 0, string.Empty, checkedUtc));
 
             if (settings.UpdateAutoInstall)
             {
-                App.Ui?.TryEnqueue(() => AutoInstallStarting?.Invoke(info));
-
-                bool ok = await UpdateService
-                    .ApplyAsync(info, settings.GitHubAccelerator)
+                // 后台静默下载准备，完成后停在 ReadyToInstall 等待用户点击重启。
+                await DownloadInternalAsync(info, autoRestart: false, notifyOnReady: !settings.UpdateSuppressNotifications)
                     .ConfigureAwait(false);
-
-                if (!ok)
-                {
-                    // 自动安装失败时退化成提示，至少让用户知道有新版本。
-                    App.Ui?.TryEnqueue(() => UpdateAvailable?.Invoke(info));
-                }
-
-                return;
+                return true;
             }
 
-            if (settings.UpdateSuppressNotifications && !manual) return;
-
-            App.Ui?.TryEnqueue(() => UpdateAvailable?.Invoke(info));
+            bool notify = manual || !settings.UpdateSuppressNotifications;
+            Post(() => UpdateAvailable?.Invoke(info, notify));
+            return true;
         }
         catch (Exception ex)
         {
             Log.Warn($"update check failed: {ex.Message}");
-            if (manual) App.Ui?.TryEnqueue(() => CheckFailed?.Invoke(ex.Message));
+            if (manual)
+            {
+                SetState(prev with { Stage = UpdateStage.Error, ErrorMessage = ex.Message });
+                Post(() => CheckFailed?.Invoke(ex.Message));
+            }
+            return false;
         }
         finally
         {
@@ -139,14 +185,137 @@ public sealed class UpdateCoordinator : IDisposable
         }
     }
 
-    /// <summary>用户选择「跳过此版本」。</summary>
-    public static void SkipVersion(string version)
+    /// <summary>用户主动点击「立即更新」或「重启以更新」。</summary>
+    public async Task<bool> StartManualUpdateAsync()
+    {
+        if (_disposed) return false;
+
+        UpdateState current = State;
+        if (current.Stage == UpdateStage.ReadyToInstall && HasPreparedFor(current.Info.LatestVersion))
+        {
+            return RestartToInstall();
+        }
+
+        if (!current.Info.HasUpdate) return false;
+
+        lock (_gate)
+        {
+            if (_busy) return false;
+            _busy = true;
+        }
+
+        try
+        {
+            return await DownloadInternalAsync(current.Info, autoRestart: true, notifyOnReady: false)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate) _busy = false;
+        }
+    }
+
+    /// <summary>若更新包已下载就绪，立即拉起静默更新脚本并退出本进程。</summary>
+    public bool RestartToInstall()
+    {
+        string? script;
+        UpdateState current;
+        lock (_gate)
+        {
+            script = _preparedScript;
+            current = _state;
+        }
+
+        if (string.IsNullOrWhiteSpace(script) || !File.Exists(script)) return false;
+
+        SetState(current with { Stage = UpdateStage.Installing });
+        return UpdateService.LaunchPreparedAndExit(script);
+    }
+
+    private async Task<bool> DownloadInternalAsync(UpdateInfo info, bool autoRestart, bool notifyOnReady)
+    {
+        string checkedUtc = App.Settings.UpdateLastCheckedUtc;
+        SetState(new UpdateState(UpdateStage.Downloading, info, 0, string.Empty, checkedUtc));
+
+        double lastReported = -1;
+        var progress = new Progress<double>(p =>
+        {
+            double clamped = Math.Clamp(p, 0, 1);
+            if (Math.Abs(clamped - lastReported) < 0.01 && clamped < 1.0) return;
+            lastReported = clamped;
+            SetState(new UpdateState(UpdateStage.Downloading, info, clamped, string.Empty, checkedUtc));
+        });
+
+        string? script = await UpdateService
+            .PrepareAsync(info, App.Settings.GitHubAccelerator, progress)
+            .ConfigureAwait(false);
+
+        if (script is null)
+        {
+            SetState(new UpdateState(UpdateStage.Available, info, 0, "下载或校验失败，可重试", checkedUtc));
+            if (!autoRestart)
+            {
+                bool notify = !App.Settings.UpdateSuppressNotifications;
+                Post(() => UpdateAvailable?.Invoke(info, notify));
+            }
+            return false;
+        }
+
+        lock (_gate)
+        {
+            _preparedScript = script;
+            _preparedVersion = info.LatestVersion;
+        }
+
+        if (autoRestart)
+        {
+            SetState(new UpdateState(UpdateStage.Installing, info, 1.0, string.Empty, checkedUtc));
+            return UpdateService.LaunchPreparedAndExit(script);
+        }
+
+        SetState(new UpdateState(UpdateStage.ReadyToInstall, info, 1.0, string.Empty, checkedUtc));
+        Post(() => UpdateReadyToInstall?.Invoke(info, notifyOnReady));
+        return true;
+    }
+
+    private bool HasPreparedFor(string version)
+    {
+        lock (_gate)
+        {
+            return !string.IsNullOrWhiteSpace(_preparedScript)
+                && string.Equals(_preparedVersion, version, StringComparison.Ordinal)
+                && File.Exists(_preparedScript);
+        }
+    }
+
+    public void SkipVersion(string version)
     {
         App.Settings.UpdateSkippedVersion = version;
         SettingsStore.SaveDeferred(App.Settings);
+        SetState(new UpdateState(UpdateStage.Idle, UpdateInfo.None, 0, string.Empty, App.Settings.UpdateLastCheckedUtc));
     }
 
-    /// <summary>按设定间隔安排下一次检查。0 表示不排期（只在启动时检查）。</summary>
+    public void ClearSkip()
+    {
+        App.Settings.UpdateSkippedVersion = string.Empty;
+        SettingsStore.SaveDeferred(App.Settings);
+        SetState(State);
+    }
+
+    private void SetState(UpdateState next)
+    {
+        lock (_gate) _state = next;
+        Post(() => StateChanged?.Invoke(next));
+    }
+
+    private static void Post(Action action)
+    {
+        var queue = App.Ui;
+        if (queue is null) return;
+        if (queue.HasThreadAccess) action();
+        else queue.TryEnqueue(() => action());
+    }
+
     private void ScheduleNextTick()
     {
         lock (_gate)
@@ -155,12 +324,8 @@ public sealed class UpdateCoordinator : IDisposable
             _timer = null;
 
             int hours = App.Settings.UpdateCheckIntervalHours;
-            if (hours <= 0) return;
-            if (_disposed) return;
+            if (hours <= 0 || _disposed) return;
 
-            // 先算出「距离下次该检查还有多久」，再定一个每分钟醒一次的低频计时器。
-            // 用一次性计时器精确等待也可以，但睡眠/休眠唤醒后 Timer 的计时会漂，
-            // 轮询 + 时间戳判断更稳。
             _timer = new Timer(_ => OnTick(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
         }
     }
@@ -186,7 +351,6 @@ public sealed class UpdateCoordinator : IDisposable
         }
     }
 
-    /// <summary>距上次检查是否已超过设定间隔。</summary>
     private static bool IsDue(int hours)
     {
         string raw = App.Settings.UpdateLastCheckedUtc;
@@ -198,7 +362,6 @@ public sealed class UpdateCoordinator : IDisposable
             return true;
         }
 
-        // 时钟被回拨（或字符串来自未来）时直接当作到期，避免永远不再检查。
         TimeSpan elapsed = DateTime.UtcNow - last.ToUniversalTime();
         if (elapsed < TimeSpan.Zero) return true;
 

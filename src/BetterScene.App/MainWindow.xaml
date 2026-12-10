@@ -39,24 +39,33 @@
                                Text="v-" />
                 </Border>
 
-                <!-- 有更新时才出现。点击直接下载安装并重启。 -->
+                <!-- 统一单 visual 圆角胶囊：仅在有新版本/下载中/已就绪时显示。 -->
                 <Button x:Name="UpdateButton"
                         Visibility="Collapsed"
                         Click="OnUpdateBadgeClick"
-                        Padding="10,3"
-                        CornerRadius="4"
-                        Background="{ThemeResource AccentFillColorDefaultBrush}"
-                        Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                        Padding="0"
+                        MinHeight="0"
+                        MinWidth="0"
+                        Height="22"
+                        Background="Transparent"
                         BorderThickness="0"
                         VerticalAlignment="Center"
-                        ToolTipService.ToolTip="发现新版本，点击下载并更新">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon FontSize="13" Glyph="&#xE895;" />
-                        <TextBlock x:Name="UpdateButtonText"
-                                   FontSize="13"
-                                   FontWeight="SemiBold"
-                                   Text="有新版本" />
-                    </StackPanel>
+                        ToolTipService.ToolTip="发现新版本，点击查看详情或更新">
+                    <Grid x:Name="UpdatePillSurface"
+                          Height="22"
+                          CornerRadius="11"
+                          Padding="9,0"
+                          VerticalAlignment="Center"
+                          Background="{ThemeResource AccentFillColorDefaultBrush}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Width="6" Height="6" VerticalAlignment="Center" Fill="White" />
+                            <TextBlock x:Name="UpdateButtonText"
+                                       VerticalAlignment="Center"
+                                       FontSize="11"
+                                       Foreground="White"
+                                       Text="可更新" />
+                        </StackPanel>
+                    </Grid>
                 </Button>
             </StackPanel>
         </Grid>

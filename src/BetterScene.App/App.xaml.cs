@@ -203,8 +203,9 @@ public partial class App : Application
     {
         Updates = new UpdateCoordinator();
 
-        Updates.UpdateAvailable += info => Main?.NotifyUpdateAvailable(info);
-        Updates.AutoInstallStarting += info => Main?.NotifyAutoUpdateStarting(info);
+        Updates.StateChanged += state => Main?.ApplyUpdateState(state);
+        Updates.UpdateAvailable += (info, notify) => Main?.NotifyUpdateAvailable(info, notify);
+        Updates.UpdateReadyToInstall += (info, notify) => Main?.NotifyUpdateReadyToInstall(info, notify);
 
         Updates.Start();
     }

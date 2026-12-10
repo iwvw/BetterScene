@@ -65,16 +65,49 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <Border x:Name="SolidBackdrop"
-                Grid.RowSpan="2"
+                Grid.RowSpan="3"
                 Margin="-12"
                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                 Visibility="Collapsed" />
 
+        <!-- 有可用更新或已就绪时显示的轻提示条，默认折叠不占高度 -->
+        <Button x:Name="UpdateBanner"
+                Grid.Row="1"
+                Visibility="Collapsed"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                MinHeight="0"
+                Padding="0"
+                Background="Transparent"
+                BorderThickness="0"
+                Click="OnUpdateBannerClick">
+            <Grid x:Name="UpdateBannerSurface"
+                  CornerRadius="6"
+                  Padding="10,6"
+                  Background="{ThemeResource AccentFillColorDefaultBrush}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Ellipse Grid.Column="0" Width="6" Height="6" VerticalAlignment="Center" Margin="0,0,8,0" Fill="White" />
+                <TextBlock x:Name="UpdateBannerText"
+                           Grid.Column="1"
+                           VerticalAlignment="Center"
+                           FontSize="12"
+                           Foreground="White"
+                           TextTrimming="CharacterEllipsis"
+                           Text="发现新版本" />
+                <FontIcon Grid.Column="2" FontSize="11" Foreground="White" Glyph="&#xE76C;" VerticalAlignment="Center" />
+            </Grid>
+        </Button>
+
         <!-- 控制按钮放在底部：面板贴着任务栏弹出，底部是拇指/鼠标最容易够到的位置。 -->
-        <Grid Grid.Row="1" x:Name="BottomBar" ColumnSpacing="{StaticResource PanelGap}">
+        <Grid Grid.Row="2" x:Name="BottomBar" ColumnSpacing="{StaticResource PanelGap}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />

@@ -127,6 +127,7 @@ public sealed partial class FlyoutPanel : UserControl
     public event Action? InteractionEnded;
 
     public event Action? SettingsRequested;
+    public event Action? UpdateRequested;
     public event Action? CollapseRequested;
     public event Action? DragGestureStarted;
     public event Action? DragGestureMoved;
@@ -170,6 +171,44 @@ public sealed partial class FlyoutPanel : UserControl
         Refresh(animate: false);
     }
 
+    private static readonly SolidColorBrush ReadyBannerBrush =
+        new(Windows.UI.Color.FromArgb(0xFF, 0x10, 0x7C, 0x10));
+
+    public void ApplyUpdateState(UpdateState state)
+    {
+        switch (state.Stage)
+        {
+            case UpdateStage.Available when state.Info.HasUpdate:
+                UpdateBannerSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                UpdateBannerText.Text = $"发现新版本 v{state.Info.LatestVersion} · 点击更新";
+                UpdateBanner.Visibility = Visibility.Visible;
+                break;
+
+            case UpdateStage.Downloading when state.Info.HasUpdate:
+                UpdateBannerSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                UpdateBannerText.Text = $"正在下载 v{state.Info.LatestVersion} ({state.Progress * 100:0}%)";
+                UpdateBanner.Visibility = Visibility.Visible;
+                break;
+
+            case UpdateStage.ReadyToInstall when state.Info.HasUpdate:
+                UpdateBannerSurface.Background = ReadyBannerBrush;
+                UpdateBannerText.Text = $"v{state.Info.LatestVersion} 已就绪 · 点击重启更新";
+                UpdateBanner.Visibility = Visibility.Visible;
+                break;
+
+            default:
+                UpdateBanner.Visibility = Visibility.Collapsed;
+                break;
+        }
+
+        InvalidateHeight();
+    }
+
+    private void OnUpdateBannerClick(object sender, RoutedEventArgs e)
+    {
+        UpdateRequested?.Invoke();
+    }
+
     public void Detach()
     {
         DisplayBus.Changed -= OnDisplaysChanged;
@@ -197,8 +236,12 @@ public sealed partial class FlyoutPanel : UserControl
             double bar = BottomBar.DesiredSize.Height;
             if (bar <= 0) bar = BottomBar.ActualHeight;
 
+            double banner = UpdateBanner.Visibility == Visibility.Visible
+                ? Math.Max(UpdateBanner.DesiredSize.Height, UpdateBanner.ActualHeight) + RootGrid.RowSpacing
+                : 0;
+
             return RootGrid.Padding.Top + list + RootGrid.RowSpacing
-                   + bar + RootGrid.Padding.Bottom;
+                   + banner + bar + RootGrid.Padding.Bottom;
         }
 
         double height = RootGrid.DesiredSize.Height;
@@ -231,8 +274,12 @@ public sealed partial class FlyoutPanel : UserControl
             double bar = BottomBar.DesiredSize.Height;
             if (bar <= 0) bar = BottomBar.ActualHeight;
 
+            double banner = UpdateBanner.Visibility == Visibility.Visible
+                ? Math.Max(UpdateBanner.DesiredSize.Height, UpdateBanner.ActualHeight) + RootGrid.RowSpacing
+                : 0;
+
             double height = RootGrid.Padding.Top + list + RootGrid.RowSpacing
-                            + bar + RootGrid.Padding.Bottom;
+                            + banner + bar + RootGrid.Padding.Bottom;
 
             // 没有显示器时是提示文字的高度。
             if (list <= 0)

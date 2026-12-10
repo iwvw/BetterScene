@@ -446,6 +446,17 @@ public sealed partial class MainWindow : Window
             ShowAndActivate();
             NavView.SelectedItem = NavView.SettingsItem;
         };
+        flyout.UpdateRequested += () =>
+        {
+            if (App.Updates?.State.Stage == UpdateStage.ReadyToInstall)
+            {
+                App.Updates.RestartToInstall();
+                return;
+            }
+            ShowAndActivate();
+            _ = ShowUpdateDialogAsync();
+        };
+        if (App.Updates is { } updates) flyout.ApplyUpdateState(updates.State);
         return flyout;
     }
 
@@ -499,82 +510,192 @@ public sealed partial class MainWindow : Window
 
     public TrayIconRect? TryGetTrayBounds() => _tray.TryTrayBounds();
 
-    /// <summary>
-    /// 后台检查到新版本时调用。
-    /// 标题栏按钮是常驻入口，通知只是附带提示。
-    /// </summary>
-    public void NotifyUpdateAvailable(BetterScene.Core.UpdateInfo info)
+    private static readonly SolidColorBrush ReadyPillBrush =
+        new(Windows.UI.Color.FromArgb(0xFF, 0x10, 0x7C, 0x10));
+
+    private bool _updateDialogOpen;
+
+    /// <summary>同步顶栏胶囊与迷你面板的更新提示状态。</summary>
+    public void ApplyUpdateState(UpdateState state)
+    {
+        _pendingUpdate = state.Info;
+        _flyout?.ApplyUpdateState(state);
+
+        if (UpdateButton is null || UpdateButtonText is null) return;
+
+        switch (state.Stage)
+        {
+            case UpdateStage.Available when state.Info.HasUpdate:
+                UpdatePillSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                UpdateButtonText.Text = $"v{state.Info.LatestVersion} 可更新";
+                ToolTipService.SetToolTip(UpdateButton, "发现新版本，点击查看更新说明或立即更新");
+                UpdateButton.Visibility = Visibility.Visible;
+                break;
+
+            case UpdateStage.Downloading when state.Info.HasUpdate:
+                UpdatePillSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                UpdateButtonText.Text = $"下载 {state.Progress * 100:0}%";
+                ToolTipService.SetToolTip(UpdateButton, $"正在后台下载 v{state.Info.LatestVersion}");
+                UpdateButton.Visibility = Visibility.Visible;
+                break;
+
+            case UpdateStage.ReadyToInstall when state.Info.HasUpdate:
+                UpdatePillSurface.Background = ReadyPillBrush;
+                UpdateButtonText.Text = $"v{state.Info.LatestVersion} 重启更新";
+                ToolTipService.SetToolTip(UpdateButton, "新版本已下载就绪，点击重启完成更新");
+                UpdateButton.Visibility = Visibility.Visible;
+                break;
+
+            case UpdateStage.Installing:
+                UpdatePillSurface.Background = ReadyPillBrush;
+                UpdateButtonText.Text = "正在重启…";
+                UpdateButton.Visibility = Visibility.Visible;
+                break;
+
+            default:
+                UpdateButton.Visibility = Visibility.Collapsed;
+                break;
+        }
+    }
+
+    public void NotifyUpdateAvailable(BetterScene.Core.UpdateInfo info, bool notify)
     {
         _pendingUpdate = info;
-        ShowUpdateBadge(info);
-
-        if (App.Settings.UpdateSuppressNotifications) return;
-        if (!App.Settings.ShowTrayIcon) return;
+        if (!notify || !App.Settings.ShowTrayIcon) return;
 
         _tray.ShowNotification(
             $"{ProductInfo.DisplayName} 有新版本",
-            $"v{info.LatestVersion} 已发布，点击标题栏按钮即可更新。");
+            $"v{info.LatestVersion} 已发布，点击顶栏胶囊或迷你面板即可更新。");
     }
 
-    /// <summary>自动安装开始前的提示。用户可以借此知道程序为什么突然重启。</summary>
-    public void NotifyAutoUpdateStarting(BetterScene.Core.UpdateInfo info)
+    public void NotifyUpdateReadyToInstall(BetterScene.Core.UpdateInfo info, bool notify)
     {
         _pendingUpdate = info;
-        SetUpdateBadgeText($"正在更新到 v{info.LatestVersion}");
-
-        if (App.Settings.UpdateSuppressNotifications) return;
-        if (!App.Settings.ShowTrayIcon) return;
+        if (!notify || !App.Settings.ShowTrayIcon) return;
 
         _tray.ShowNotification(
-            $"{ProductInfo.DisplayName} 正在更新",
-            $"正在安装 v{info.LatestVersion}，完成后会自动重启。");
-    }
-
-    /// <summary>标题栏「更新到 vX」按钮的显隐与文案。</summary>
-    private void ShowUpdateBadge(BetterScene.Core.UpdateInfo info)
-    {
-        if (UpdateButton is null) return;
-
-        if (!info.HasUpdate)
-        {
-            UpdateButton.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        SetUpdateBadgeText($"更新到 v{info.LatestVersion}");
-        UpdateButton.Visibility = Visibility.Visible;
-        UpdateButton.IsEnabled = true;
-    }
-
-    private void SetUpdateBadgeText(string text)
-    {
-        if (UpdateButtonText is not null) UpdateButtonText.Text = text;
+            $"{ProductInfo.DisplayName} 更新已就绪",
+            $"v{info.LatestVersion} 已在后台下载完成，点击胶囊即可重启更新。");
     }
 
     private async void OnUpdateBadgeClick(object sender, RoutedEventArgs e)
     {
-        if (!_pendingUpdate.HasUpdate) return;
-
-        UpdateButton.IsEnabled = false;
-        SetUpdateBadgeText("下载中 0%");
-
-        var progress = new Progress<double>(p => SetUpdateBadgeText($"下载中 {p:P0}"));
-
-        bool ok = await BetterScene.Core.UpdateService.ApplyAsync(
-            _pendingUpdate, App.Settings.GitHubAccelerator, progress);
-
-        if (ok) return;
-
-        // 成功时进程会被更新脚本接管并退出，走不到这里。
-        SetUpdateBadgeText($"更新到 v{_pendingUpdate.LatestVersion}");
-        UpdateButton.IsEnabled = true;
+        await ShowUpdateDialogAsync();
     }
 
-    /// <summary>设置页点「检查更新」后，把结果同步到标题栏按钮。</summary>
+    /// <summary>打开统一的更新详情对话框（更新说明 + 立即更新/重启更新/跳过/稍后）。</summary>
+    public async Task ShowUpdateDialogAsync()
+    {
+        if (_updateDialogOpen) return;
+
+        UpdateCoordinator? updates = App.Updates;
+        if (updates is null) return;
+
+        UpdateState state = updates.State;
+        if (!state.Info.HasUpdate) return;
+        if (state.Stage is UpdateStage.Downloading or UpdateStage.Installing) return;
+
+        _updateDialogOpen = true;
+        try
+        {
+            bool ready = state.Stage == UpdateStage.ReadyToInstall;
+            string? notes = SummarizeReleaseNotes(state.Info.Notes);
+            string body = $"当前版本 v{UpdateService.CurrentVersion()} → 最新版本 v{state.Info.LatestVersion}\n\n"
+                        + (notes is null ? string.Empty : notes + "\n\n")
+                        + (ready
+                            ? "安装包已在后台下载并校验完成，点击「立即重启更新」即可完成升级。"
+                            : "更新将下载安装包并自动重启应用，配置与场景规则不会丢失。");
+
+            var dialog = new ContentDialog
+            {
+                Title = ready ? "更新已就绪" : "发现新版本",
+                Content = new ScrollViewer
+                {
+                    MaxHeight = 360,
+                    Content = new TextBlock
+                    {
+                        Text = body,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                },
+                PrimaryButtonText = ready ? "立即重启更新" : "立即更新",
+                SecondaryButtonText = ready ? null : "跳过此版本",
+                CloseButtonText = "稍后",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = Content.XamlRoot,
+            };
+
+            ContentDialogResult result = await dialog.ShowAsync();
+
+            if (result == ContentDialogResult.Secondary && !ready)
+            {
+                updates.SkipVersion(state.Info.LatestVersion);
+                return;
+            }
+
+            if (result != ContentDialogResult.Primary) return;
+
+            bool ok = await updates.StartManualUpdateAsync();
+            if (!ok)
+            {
+                var errDialog = new ContentDialog
+                {
+                    Title = "更新失败",
+                    Content = "下载或校验更新包失败，请检查网络或下载加速设置后重试。",
+                    CloseButtonText = "知道了",
+                    XamlRoot = Content.XamlRoot,
+                };
+                await errDialog.ShowAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"update dialog failed: {ex.Message}");
+        }
+        finally
+        {
+            _updateDialogOpen = false;
+        }
+    }
+
+    private static string? SummarizeReleaseNotes(string? notes)
+    {
+        if (string.IsNullOrWhiteSpace(notes)) return null;
+
+        string[] lines = notes.Replace("\r\n", "\n").Split('\n');
+        var kept = new List<string>();
+        int chars = 0;
+
+        foreach (string raw in lines)
+        {
+            string line = raw.TrimEnd();
+            if (line.StartsWith("## 产物下载", StringComparison.Ordinal)
+                || line.StartsWith("### 实测", StringComparison.Ordinal)
+                || line.StartsWith("---", StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            if (line.Length == 0 && kept.Count == 0) continue;
+
+            kept.Add(line);
+            chars += line.Length;
+
+            if (chars > 600)
+            {
+                kept.Add("…");
+                break;
+            }
+        }
+
+        string text = string.Join("\n", kept).Trim();
+        return text.Length == 0 ? null : text;
+    }
+
+    /// <summary>供设置页/外部同步胶囊状态。</summary>
     public void SyncUpdateBadge(BetterScene.Core.UpdateInfo info)
     {
-        _pendingUpdate = info;
-        ShowUpdateBadge(info);
+        if (App.Updates is { } updates) ApplyUpdateState(updates.State);
     }
 
     public void ReportDisplayState(int count)

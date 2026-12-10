@@ -117,8 +117,12 @@ public static class UpdateService
         return info;
     }
 
-    /// <summary>下载更新包并生成应用脚本，成功后硬退出本进程。</summary>
-    public static async Task<bool> ApplyAsync(
+    /// <summary>
+    /// 仅下载、校验并生成更新脚本，不退出进程。
+    /// 用于「后台静默下载，就绪后由用户决定何时重启」流程。
+    /// 成功返回脚本路径，失败返回 null。
+    /// </summary>
+    public static async Task<string?> PrepareAsync(
         UpdateInfo info,
         string? accelerator = null,
         IProgress<double>? progress = null,
@@ -126,7 +130,7 @@ public static class UpdateService
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(info.DownloadUrl)) return false;
+            if (string.IsNullOrWhiteSpace(info.DownloadUrl)) return null;
 
             string version = info.LatestVersion;
             string workDir = Path.Combine(Path.GetTempPath(), "BetterScene", $"update-{version}");
@@ -141,14 +145,14 @@ public static class UpdateService
             string? downloaded = await DownloadWithMirrorsAsync(
                 info.DownloadUrl, target, accelerator, progress, token);
 
-            if (downloaded is null) return false;
+            if (downloaded is null) return null;
 
             // GitHub 会给每个产物一个 sha256 摘要,对不上直接丢弃,
             // 绝不安包装被篡改的包。
             if (!await VerifyDigestAsync(downloaded, info.DownloadDigest, token).ConfigureAwait(false))
             {
                 try { File.Delete(downloaded); } catch { }
-                return false;
+                return null;
             }
 
             // 便携版在退出前就用 C# 解压好，脚本只负责 robocopy：
@@ -165,11 +169,24 @@ public static class UpdateService
                 catch (Exception ex)
                 {
                     Log.Error(ex, "update: extract portable zip failed");
-                    return false;
+                    return null;
                 }
             }
 
-            string script = WriteUpdateScript(downloaded, workDir, IsInstalled);
+            return WriteUpdateScript(downloaded, workDir, IsInstalled);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>启动已准备好的更新脚本并退出当前进程。</summary>
+    public static bool LaunchPreparedAndExit(string script)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(script) || !File.Exists(script)) return false;
 
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
@@ -185,10 +202,23 @@ public static class UpdateService
             Environment.Exit(0);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Error(ex, "update: launch script failed");
             return false;
         }
+    }
+
+    /// <summary>下载更新包并生成应用脚本，成功后硬退出本进程。</summary>
+    public static async Task<bool> ApplyAsync(
+        UpdateInfo info,
+        string? accelerator = null,
+        IProgress<double>? progress = null,
+        CancellationToken token = default)
+    {
+        string? script = await PrepareAsync(info, accelerator, progress, token).ConfigureAwait(false);
+        if (script is null) return false;
+        return LaunchPreparedAndExit(script);
     }
 
     /// <summary>

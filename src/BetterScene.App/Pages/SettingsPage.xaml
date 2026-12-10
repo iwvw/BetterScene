@@ -123,22 +123,49 @@
                     </tk:SettingsExpander.Items>
                 </tk:SettingsExpander>
 
-                <tk:SettingsExpander Header="更新">
+                <tk:SettingsExpander Header="版本与更新">
                     <tk:SettingsExpander.HeaderIcon>
-                        <FontIcon Glyph="&#xE777;" />
+                        <FontIcon Glyph="&#xE895;" />
                     </tk:SettingsExpander.HeaderIcon>
                     <tk:SettingsExpander.Items>
-                        <tk:SettingsCard Header="当前状态"
-                                         Description="从 GitHub Releases 检查新版本。">
-                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                                <TextBlock x:Name="UpdateStatusText"
-                                           MinWidth="120"
+                        <tk:SettingsCard x:Name="UpdateSummaryCard"
+                                         Header="应用版本"
+                                         Description="从 iwvw/BetterScene GitHub Releases 检查更新。">
+                            <StackPanel Spacing="6" HorizontalAlignment="Right">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                    <TextBlock x:Name="UpdateVersionText"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Text="v-" />
+                                    <ProgressRing x:Name="UpdateCheckingRing"
+                                                  Width="16" Height="16"
+                                                  IsActive="False"
+                                                  Visibility="Collapsed" />
+                                    <Button x:Name="CheckUpdateButton"
+                                            Content="检查更新"
+                                            Click="OnCheckUpdateClick" />
+                                    <Button x:Name="ApplyUpdateButton"
+                                            Style="{StaticResource AccentButtonStyle}"
+                                            Content="立即更新"
+                                            Visibility="Collapsed"
+                                            Click="OnApplyUpdateClick" />
+                                </StackPanel>
+                                <ProgressBar x:Name="UpdateProgressBar"
+                                             Width="240"
+                                             Maximum="100"
+                                             Visibility="Collapsed" />
+                            </StackPanel>
+                        </tk:SettingsCard>
+
+                        <tk:SettingsCard x:Name="SkippedVersionCard"
+                                         Header="已跳过版本"
+                                         Description="跳过后不再自动提示该版本，手动检查仍会显示。"
+                                         Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock x:Name="SkippedVersionText"
                                            VerticalAlignment="Center"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           Text="尚未检查" />
-                                <Button x:Name="UpdateActionButton"
-                                        Content="检查更新"
-                                        Click="OnUpdateAction" />
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <Button Content="恢复提示" Click="OnClearSkippedClick" />
                             </StackPanel>
                         </tk:SettingsCard>
 
@@ -149,19 +176,19 @@
                         </tk:SettingsCard>
 
                         <tk:SettingsCard Header="启动时检查"
-                                         Description="程序启动后自动检查一次。">
+                                         Description="程序启动后自动检查一次（断网时会自动短暂重试）。">
                             <ToggleSwitch x:Name="CheckOnStartupSwitch"
                                           Toggled="OnUpdateOptionChanged" />
                         </tk:SettingsCard>
 
-                        <tk:SettingsCard Header="自动下载并安装"
-                                         Description="发现新版本后直接更新并重启，不再询问。">
+                        <tk:SettingsCard Header="后台自动下载"
+                                         Description="发现新版本后在后台静默下载，就绪后提示重启，不打断当前操作。">
                             <ToggleSwitch x:Name="AutoInstallSwitch"
                                           Toggled="OnUpdateOptionChanged" />
                         </tk:SettingsCard>
 
-                        <tk:SettingsCard Header="不显示通知"
-                                         Description="只在设置页显示结果，不弹窗打扰。">
+                        <tk:SettingsCard Header="静默提示（不弹系统通知）"
+                                         Description="只在顶栏胶囊、迷你面板与此处显示，不弹托盘气泡。">
                             <ToggleSwitch x:Name="SuppressNotifySwitch"
                                           Toggled="OnUpdateOptionChanged" />
                         </tk:SettingsCard>

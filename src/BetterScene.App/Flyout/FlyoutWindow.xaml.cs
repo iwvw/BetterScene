@@ -76,6 +76,7 @@ public sealed partial class FlyoutWindow : Window
     private int _anchorY;
 
     public event Action? SettingsRequested;
+    public event Action? UpdateRequested;
 
     public FlyoutWindow()
     {
@@ -115,6 +116,11 @@ public sealed partial class FlyoutWindow : Window
         {
             Hide();
             SettingsRequested?.Invoke();
+        };
+        Panel.UpdateRequested += () =>
+        {
+            Hide();
+            UpdateRequested?.Invoke();
         };
         Panel.DragGestureStarted += OnDragStarted;
         Panel.DragGestureMoved += OnDragMoved;
@@ -832,6 +838,8 @@ public sealed partial class FlyoutWindow : Window
         Panel.ResetExtras();
         Panel.Refresh(animate: false);
     }
+
+    public void ApplyUpdateState(UpdateState state) => Panel.ApplyUpdateState(state);
 
     public void CloseFlyout()
     {
