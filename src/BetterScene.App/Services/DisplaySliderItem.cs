@@ -196,8 +196,13 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
     /// <summary>当前缩放百分比。</summary>
     public int? ScalePercent { get; private set; }
 
-    /// <summary>缩放档位文字。</summary>
-    public List<string> ScaleLabels => DisplayScaleControl.Presets.Select(p => $"{p}%").ToList();
+    /// <summary>这台显示器实际支持的缩放档位列表（按 Windows 上报范围过滤）。</summary>
+    private List<ScaleStep> _availableScaleSteps = new();
+
+    /// <summary>缩放档位文字（推荐档位附带「推荐」标记）。</summary>
+    public List<string> ScaleLabels => _availableScaleSteps.Count > 0
+        ? _availableScaleSteps.Select(s => s.Relative == 0 ? $"{s.Percent}% (推荐)" : $"{s.Percent}%").ToList()
+        : DisplayScaleControl.Presets.Select(p => $"{p}%").ToList();
 
     /// <summary>显示模式行是否可见（取不到模式列表时隐藏）。</summary>
     public Visibility ModeVisibility =>
@@ -253,8 +258,21 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
         get
         {
             if (ScalePercent is not { } percent) return -1;
+            if (_availableScaleSteps.Count > 0)
+            {
+                return _availableScaleSteps.FindIndex(s => s.Percent == percent);
+            }
             return Array.IndexOf(DisplayScaleControl.Presets, percent);
         }
+    }
+
+    public int? ScalePercentAt(int index)
+    {
+        if (_availableScaleSteps.Count > 0)
+        {
+            return index >= 0 && index < _availableScaleSteps.Count ? _availableScaleSteps[index].Percent : null;
+        }
+        return index >= 0 && index < DisplayScaleControl.Presets.Length ? DisplayScaleControl.Presets[index] : null;
     }
 
     /// <summary>
@@ -893,10 +911,15 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
     public void RefreshScale(DisplayTarget target)
     {
         int? next = DisplayScaleControl.Read(target);
+        List<ScaleStep> steps = DisplayScaleControl.ReadSteps(target);
 
-        if (next == ScalePercent && _scaleRead) return;
+        bool stepsSame = steps.Count == _availableScaleSteps.Count
+            && steps.SequenceEqual(_availableScaleSteps);
+
+        if (next == ScalePercent && stepsSame && _scaleRead) return;
 
         ScalePercent = next;
+        _availableScaleSteps = steps;
         _scaleRead = true;
         _probeChanged = true;
 

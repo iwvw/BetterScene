@@ -34,36 +34,43 @@ public static class DisplayScaleControl
         [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
     /// <summary>读这台显示器当前实际生效的缩放百分比。</summary>
-    public static int? Read(DisplayTarget target) => ReadActualPercent(target);
+    public static int? Read(DisplayTarget target)
+    {
+        // 优先直接由 DISPLAYCONFIG_SOURCE_DPI_SCALE_GET 的 minRel/curRel 推算：
+        // Windows 规定最小档位（minRel）永远对应 100%（Presets[0]），
+        // 推荐档位（rel=0）对应 Presets[-minRel]，当前档位对应 Presets[-minRel + curRel]。
+        // 这比 GetDpiForMonitor 更实时，连续切换缩放时不会读到旧的缓存 DPI。
+        if (TryGetRelativeRange(target, out int minRel, out int curRel, out int maxRel) && minRel <= 0)
+        {
+            int curIndex = -minRel + curRel;
+            if (curIndex >= 0 && curIndex < Presets.Length && curRel >= minRel && curRel <= maxRel)
+            {
+                return Presets[curIndex];
+            }
+        }
+
+        return ReadActualPercent(target);
+    }
 
     /// <summary>
-    /// 读这台显示器支持的档位列表。
-    ///
-    /// 百分比通过「当前实际 DPI + 当前档位偏移」反推出推荐值再展开，
-    /// 所以每台屏拿到的选项都是它自己真正支持的那些。
+    /// 读这台显示器真正支持的缩放档位列表（与 Windows 系统设置下拉框完全一致）。
     /// </summary>
     public static List<ScaleStep> ReadSteps(DisplayTarget target)
     {
         if (!TryGetRelativeRange(target, out int minRel, out int curRel, out int maxRel))
         {
-            // 拿不到范围时退回全量档位，至少让用户能选。
             return Presets.Select(p => new ScaleStep(int.MinValue, p)).ToList();
         }
 
-        if (ReadActualPercent(target) is not { } currentPercent)
+        // minRel 永远对应 100%（Presets[0]），所以推荐档位索引 = -minRel。
+        int recommendedIndex = minRel <= 0 ? -minRel : 0;
+
+        // 兜底：若 minRel 异常，再用实际 DPI 反推。
+        if (recommendedIndex >= Presets.Length && ReadActualPercent(target) is { } currentPercent)
         {
-            return Presets.Select(p => new ScaleStep(int.MinValue, p)).ToList();
+            int currentIndex = Array.IndexOf(Presets, currentPercent);
+            if (currentIndex >= 0) recommendedIndex = Math.Max(0, currentIndex - curRel);
         }
-
-        int currentIndex = Array.IndexOf(Presets, currentPercent);
-        if (currentIndex < 0)
-        {
-            return Presets.Select(p => new ScaleStep(int.MinValue, p)).ToList();
-        }
-
-        // curRel 是「当前档位相对推荐值的偏移」，
-        // 所以推荐值在阶梯上的位置 = 当前位置 - 偏移。
-        int recommendedIndex = currentIndex - curRel;
 
         var steps = new List<ScaleStep>(Math.Max(0, maxRel - minRel + 1));
 
@@ -81,44 +88,45 @@ public static class DisplayScaleControl
     }
 
     /// <summary>
-    /// 设置缩放。返回 true 表示系统接受了请求。
-    ///
-    /// 调用方应提示「可能需要重新登录才完全生效」。
+    /// 设置缩放。严格校验目标档位落在 [minRel, maxRel] 合法范围内，
+    /// 避免传入越界偏移触发 Windows「自定义缩放需注销」状态。
     /// </summary>
     public static bool Apply(DisplayTarget target, int percent)
     {
-        if (!TryGetRelativeRange(target, out _, out int currentRel, out _))
+        if (!TryGetRelativeRange(target, out int minRel, out int currentRel, out int maxRel))
         {
             Log.Warn($"scale: cannot read current scale for {target.Id}");
             return false;
         }
 
-        if (ReadActualPercent(target) is not { } currentPercent)
-        {
-            Log.Warn($"scale: cannot read current percent for {target.Id}");
-            return false;
-        }
-
-        if (currentPercent == percent) return true;
-
-        int currentIndex = Array.IndexOf(Presets, currentPercent);
         int targetIndex = Array.IndexOf(Presets, percent);
-
-        if (currentIndex < 0 || targetIndex < 0)
+        if (targetIndex < 0)
         {
-            Log.Warn($"scale: unsupported preset {percent}% (current {currentPercent}%)");
+            Log.Warn($"scale: unsupported preset {percent}%");
             return false;
         }
 
-        // 目标偏移 = 当前偏移 + 阶梯上的位移。
-        int relative = currentRel + (targetIndex - currentIndex);
+        int recommendedIndex = minRel <= 0 ? -minRel : 0;
+        int relative = targetIndex - recommendedIndex;
+
+        if (relative < minRel || relative > maxRel)
+        {
+            Log.Warn($"scale: {percent}% (rel={relative}) out of supported range [{minRel}, {maxRel}] for {target.GdiName}");
+            return false;
+        }
+
+        if (relative == currentRel) return true;
 
         if (!SetRelative(target, relative))
         {
             return false;
         }
 
-        Log.Info($"scale: {target.Id} {currentPercent}% -> {percent}% (rel {currentRel} -> {relative})");
+        int currentPercent = recommendedIndex + currentRel is >= 0 and < 12
+            ? Presets[recommendedIndex + currentRel]
+            : ReadActualPercent(target) ?? 0;
+
+        Log.Info($"scale: {target.Id} {currentPercent}% -> {percent}% (rel {currentRel} -> {relative}, range [{minRel},{maxRel}])");
         return true;
     }
 

@@ -65,49 +65,54 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <Border x:Name="SolidBackdrop"
-                Grid.RowSpan="3"
+                Grid.RowSpan="2"
                 Margin="-12"
                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                 Visibility="Collapsed" />
 
-        <!-- 有可用更新或已就绪时显示的轻提示条，默认折叠不占高度 -->
-        <Button x:Name="UpdateBanner"
-                Grid.Row="1"
-                Visibility="Collapsed"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Stretch"
-                MinHeight="0"
-                Padding="0"
-                Background="Transparent"
-                BorderThickness="0"
-                Click="OnUpdateBannerClick">
-            <Grid x:Name="UpdateBannerSurface"
-                  CornerRadius="6"
-                  Padding="10,6"
-                  Background="{ThemeResource AccentFillColorDefaultBrush}">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Ellipse Grid.Column="0" Width="6" Height="6" VerticalAlignment="Center" Margin="0,0,8,0" Fill="White" />
-                <TextBlock x:Name="UpdateBannerText"
-                           Grid.Column="1"
-                           VerticalAlignment="Center"
-                           FontSize="12"
-                           Foreground="White"
-                           TextTrimming="CharacterEllipsis"
-                           Text="发现新版本" />
-                <FontIcon Grid.Column="2" FontSize="11" Foreground="White" Glyph="&#xE76C;" VerticalAlignment="Center" />
-            </Grid>
-        </Button>
+        <!-- 底部区域：更新轻提示条与控制栏放在同一行，折叠时零高度、不产生多余 RowSpacing -->
+        <StackPanel Grid.Row="1" x:Name="FooterStack">
+            <Button x:Name="UpdateBanner"
+                    Visibility="Collapsed"
+                    Margin="0,0,0,8"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    MinHeight="0"
+                    Padding="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Click="OnUpdateBannerClick">
+                <Grid x:Name="UpdateBannerSurface"
+                      CornerRadius="6"
+                      Padding="10,6"
+                      Background="{ThemeResource AccentFillColorDefaultBrush}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse x:Name="UpdateBannerDot"
+                             Grid.Column="0" Width="6" Height="6" VerticalAlignment="Center" Margin="0,0,8,0"
+                             Fill="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                    <TextBlock x:Name="UpdateBannerText"
+                               Grid.Column="1"
+                               VerticalAlignment="Center"
+                               FontSize="12"
+                               Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               Text="发现新版本" />
+                    <FontIcon x:Name="UpdateBannerChevron"
+                              Grid.Column="2" FontSize="11"
+                              Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                              Glyph="&#xE76C;" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
 
-        <!-- 控制按钮放在底部：面板贴着任务栏弹出，底部是拇指/鼠标最容易够到的位置。 -->
-        <Grid Grid.Row="2" x:Name="BottomBar" ColumnSpacing="{StaticResource PanelGap}">
+            <!-- 控制按钮放在底部：面板贴着任务栏弹出，底部是拇指/鼠标最容易够到的位置。 -->
+            <Grid x:Name="BottomBar" ColumnSpacing="{StaticResource PanelGap}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />
@@ -163,7 +168,8 @@
                     Click="OnCollapseClick">
                 <FontIcon FontSize="12" Glyph="&#xE70D;" />
             </Button>
-        </Grid>
+            </Grid>
+        </StackPanel>
 
         <!-- 不设 MaxHeight：面板一次性展示全部内容，不出现滚动条。
              高度由 DisplayList.DesiredSize 决定，窗口跟着长高。 -->

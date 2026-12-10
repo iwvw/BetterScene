@@ -515,7 +515,24 @@ public sealed partial class MainWindow : Window
     private static readonly SolidColorBrush ReadyPillBrush =
         new(Windows.UI.Color.FromArgb(0xFF, 0x10, 0x7C, 0x10));
 
+    private static readonly SolidColorBrush ReadyPillForeground =
+        new(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
+
     private bool _updateDialogOpen;
+
+    private void SetPillAccentTheme()
+    {
+        UpdatePillSurface.ClearValue(Panel.BackgroundProperty);
+        UpdatePillDot.ClearValue(Microsoft.UI.Xaml.Shapes.Shape.FillProperty);
+        UpdateButtonText.ClearValue(TextBlock.ForegroundProperty);
+    }
+
+    private void SetPillReadyTheme()
+    {
+        UpdatePillSurface.Background = ReadyPillBrush;
+        UpdatePillDot.Fill = ReadyPillForeground;
+        UpdateButtonText.Foreground = ReadyPillForeground;
+    }
 
     /// <summary>同步顶栏胶囊与迷你面板的更新提示状态。</summary>
     public void ApplyUpdateState(UpdateState state)
@@ -528,28 +545,28 @@ public sealed partial class MainWindow : Window
         switch (state.Stage)
         {
             case UpdateStage.Available when state.Info.HasUpdate:
-                UpdatePillSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                SetPillAccentTheme();
                 UpdateButtonText.Text = $"v{state.Info.LatestVersion} 可更新";
                 ToolTipService.SetToolTip(UpdateButton, "发现新版本，点击查看更新说明或立即更新");
                 UpdateButton.Visibility = Visibility.Visible;
                 break;
 
             case UpdateStage.Downloading when state.Info.HasUpdate:
-                UpdatePillSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                SetPillAccentTheme();
                 UpdateButtonText.Text = $"下载 {state.Progress * 100:0}%";
                 ToolTipService.SetToolTip(UpdateButton, $"正在后台下载 v{state.Info.LatestVersion}");
                 UpdateButton.Visibility = Visibility.Visible;
                 break;
 
             case UpdateStage.ReadyToInstall when state.Info.HasUpdate:
-                UpdatePillSurface.Background = ReadyPillBrush;
+                SetPillReadyTheme();
                 UpdateButtonText.Text = $"v{state.Info.LatestVersion} 重启更新";
                 ToolTipService.SetToolTip(UpdateButton, "新版本已下载就绪，点击重启完成更新");
                 UpdateButton.Visibility = Visibility.Visible;
                 break;
 
             case UpdateStage.Installing:
-                UpdatePillSurface.Background = ReadyPillBrush;
+                SetPillReadyTheme();
                 UpdateButtonText.Text = "正在重启…";
                 UpdateButton.Visibility = Visibility.Visible;
                 break;

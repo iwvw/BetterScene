@@ -500,9 +500,7 @@ public sealed partial class DisplaysPage : Page, IPageLifecycle
         if (!_items.TryGetValue(id, out DisplaySliderItem? item)) return;
 
         int index = combo.SelectedIndex;
-        if (index < 0 || index >= DisplayScaleControl.Presets.Length) return;
-
-        int percent = DisplayScaleControl.Presets[index];
+        if (item.ScalePercentAt(index) is not { } percent) return;
         if (item.ScalePercent == percent) return;
 
         if (!item.ApplyScale(percent))

@@ -165,8 +165,8 @@ public sealed partial class FlyoutPanel : UserControl
 
         RootGrid.Loaded += (_, _) => ReportContentHeight();
 
-        // 底栏高度变化（字体/缩放）也要重算。
-        BottomBar.SizeChanged += (_, _) => ReportContentHeight();
+        // 底栏高度变化（字体/缩放/更新提示显隐）也要重算。
+        FooterStack.SizeChanged += (_, _) => ReportContentHeight();
 
         Refresh(animate: false);
     }
@@ -174,24 +174,43 @@ public sealed partial class FlyoutPanel : UserControl
     private static readonly SolidColorBrush ReadyBannerBrush =
         new(Windows.UI.Color.FromArgb(0xFF, 0x10, 0x7C, 0x10));
 
+    private static readonly SolidColorBrush ReadyBannerForeground =
+        new(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
+
+    private void SetBannerAccentTheme()
+    {
+        UpdateBannerSurface.ClearValue(Panel.BackgroundProperty);
+        UpdateBannerDot.ClearValue(Microsoft.UI.Xaml.Shapes.Shape.FillProperty);
+        UpdateBannerText.ClearValue(TextBlock.ForegroundProperty);
+        UpdateBannerChevron.ClearValue(IconElement.ForegroundProperty);
+    }
+
+    private void SetBannerReadyTheme()
+    {
+        UpdateBannerSurface.Background = ReadyBannerBrush;
+        UpdateBannerDot.Fill = ReadyBannerForeground;
+        UpdateBannerText.Foreground = ReadyBannerForeground;
+        UpdateBannerChevron.Foreground = ReadyBannerForeground;
+    }
+
     public void ApplyUpdateState(UpdateState state)
     {
         switch (state.Stage)
         {
             case UpdateStage.Available when state.Info.HasUpdate:
-                UpdateBannerSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                SetBannerAccentTheme();
                 UpdateBannerText.Text = $"发现新版本 v{state.Info.LatestVersion} · 点击更新";
                 UpdateBanner.Visibility = Visibility.Visible;
                 break;
 
             case UpdateStage.Downloading when state.Info.HasUpdate:
-                UpdateBannerSurface.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                SetBannerAccentTheme();
                 UpdateBannerText.Text = $"正在下载 v{state.Info.LatestVersion} ({state.Progress * 100:0}%)";
                 UpdateBanner.Visibility = Visibility.Visible;
                 break;
 
             case UpdateStage.ReadyToInstall when state.Info.HasUpdate:
-                UpdateBannerSurface.Background = ReadyBannerBrush;
+                SetBannerReadyTheme();
                 UpdateBannerText.Text = $"v{state.Info.LatestVersion} 已就绪 · 点击重启更新";
                 UpdateBanner.Visibility = Visibility.Visible;
                 break;
@@ -233,15 +252,11 @@ public sealed partial class FlyoutPanel : UserControl
 
         if (list > 0)
         {
-            double bar = BottomBar.DesiredSize.Height;
-            if (bar <= 0) bar = BottomBar.ActualHeight;
-
-            double banner = UpdateBanner.Visibility == Visibility.Visible
-                ? Math.Max(UpdateBanner.DesiredSize.Height, UpdateBanner.ActualHeight) + RootGrid.RowSpacing
-                : 0;
+            double footer = FooterStack.DesiredSize.Height;
+            if (footer <= 0) footer = FooterStack.ActualHeight;
 
             return RootGrid.Padding.Top + list + RootGrid.RowSpacing
-                   + banner + bar + RootGrid.Padding.Bottom;
+                   + footer + RootGrid.Padding.Bottom;
         }
 
         double height = RootGrid.DesiredSize.Height;
@@ -271,15 +286,11 @@ public sealed partial class FlyoutPanel : UserControl
             double list = DisplayList.DesiredSize.Height;
             if (list <= 0) list = DisplayList.ActualHeight;
 
-            double bar = BottomBar.DesiredSize.Height;
-            if (bar <= 0) bar = BottomBar.ActualHeight;
-
-            double banner = UpdateBanner.Visibility == Visibility.Visible
-                ? Math.Max(UpdateBanner.DesiredSize.Height, UpdateBanner.ActualHeight) + RootGrid.RowSpacing
-                : 0;
+            double footer = FooterStack.DesiredSize.Height;
+            if (footer <= 0) footer = FooterStack.ActualHeight;
 
             double height = RootGrid.Padding.Top + list + RootGrid.RowSpacing
-                            + banner + bar + RootGrid.Padding.Bottom;
+                            + footer + RootGrid.Padding.Bottom;
 
             // 没有显示器时是提示文字的高度。
             if (list <= 0)
@@ -914,9 +925,7 @@ public sealed partial class FlyoutPanel : UserControl
         if (!_items.TryGetValue(id, out DisplaySliderItem? item)) return;
 
         int index = combo.SelectedIndex;
-        if (index < 0 || index >= DisplayScaleControl.Presets.Length) return;
-
-        int percent = DisplayScaleControl.Presets[index];
+        if (item.ScalePercentAt(index) is not { } percent) return;
         if (item.ScalePercent == percent) return;
 
         item.ApplyScale(percent);
