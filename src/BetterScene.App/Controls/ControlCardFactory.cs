@@ -50,16 +50,19 @@ internal static class ControlCardFactory
 
         var value = new TextBlock
         {
-            Text = row.ValueText,
+            Text = row.IsDisabledByHdr ? "HDR 禁用" : row.ValueText,
             TextAlignment = TextAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = row.Kind == ControlKind.Slider ? Visibility.Visible : Visibility.Collapsed,
         }.Secondary();
 
-        // 数值随 ControlRow 变化同步更新。
+        // 数值与 HDR 禁用状态随 ControlRow 变化同步更新。
         row.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(ControlRow.ValueText)) value.Text = row.ValueText;
+            if (e.PropertyName is nameof(ControlRow.ValueText) or nameof(ControlRow.IsDisabledByHdr))
+            {
+                value.Text = row.IsDisabledByHdr ? "HDR 禁用" : row.ValueText;
+            }
         };
 
         Grid.SetColumn(value, 2);
@@ -86,6 +89,16 @@ internal static class ControlCardFactory
         // 松手立刻把最后的值写出去，不等防抖计时器。
         slider.PointerReleased += (_, _) => row.FlushWrite();
         slider.PointerCaptureLost += (_, _) => row.FlushWrite();
+
+        // HDR 下对比度写不进硬件，直接禁用，避免用户拖了没反应。
+        slider.IsEnabled = !row.IsDisabledByHdr;
+        row.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ControlRow.IsDisabledByHdr))
+            {
+                slider.IsEnabled = !row.IsDisabledByHdr;
+            }
+        };
 
         // 滚轮调节：步进和快捷键一致，按住 Shift 微调。
         SliderWheel.SetStep(slider, Math.Max(1, App.Settings.BrightnessStep));

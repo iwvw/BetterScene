@@ -57,6 +57,7 @@
                                         Minimum="{x:Bind Minimum, Mode=OneWay}"
                                         Maximum="{x:Bind Maximum, Mode=OneWay}"
                                         Value="{x:Bind Value, Mode=TwoWay}"
+                                        IsEnabled="{x:Bind IsControlEnabled, Mode=OneWay}"
                                         StepFrequency="1"
                                         VerticalAlignment="Center"
                                         Visibility="{x:Bind SliderVisibility, Mode=OneWay}" />

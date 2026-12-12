@@ -272,7 +272,9 @@ public sealed partial class DisplaysPage : Page, IPageLifecycle
             if (_probePanel is null) return;
             if (!string.Equals(_probeDisplayId, controls.DisplayId, StringComparison.OrdinalIgnoreCase)) return;
 
-            _probePanel.ShowControls(controls, WriteControl);
+            bool hdrActive = _items.TryGetValue(controls.DisplayId, out DisplaySliderItem? item)
+                && item.HdrEnabled;
+            _probePanel.ShowControls(controls, WriteControl, hdrActive);
         });
     }
 

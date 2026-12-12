@@ -82,6 +82,8 @@ public sealed class ControlRow : INotifyPropertyChanged
     /// </summary>
     public bool IsDisabledByHdr => IsHdrActive && _model.Code == ControlCatalog.Contrast;
 
+    public bool IsControlEnabled => !IsDisabledByHdr;
+
     /// <summary>设置 HDR 状态，返回是否发生变化（调用方据此决定要不要重建）。</summary>
     public bool SetHdrActive(bool active)
     {
@@ -90,7 +92,9 @@ public sealed class ControlRow : INotifyPropertyChanged
         IsHdrActive = active;
         OnPropertyChanged(nameof(IsHdrActive));
         OnPropertyChanged(nameof(IsDisabledByHdr));
+        OnPropertyChanged(nameof(IsControlEnabled));
         OnPropertyChanged(nameof(DisabledHintVisibility));
+        OnPropertyChanged(nameof(MiniLabel));
         return true;
     }
 
@@ -400,6 +404,13 @@ public sealed class ControlRow : INotifyPropertyChanged
 
         // HDR 下对比度写不进硬件，直接禁用，避免用户拖了没反应。
         slider.IsEnabled = !IsDisabledByHdr;
+        PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(IsDisabledByHdr))
+            {
+                slider.IsEnabled = !IsDisabledByHdr;
+            }
+        };
 
         // 和概览页一致：滚轮也能调。
         SliderWheel.SetStep(slider, Math.Max(1, App.Settings.BrightnessStep));
@@ -512,13 +523,15 @@ public sealed partial class CapabilityPanel : UserControl
         }
     }
 
-    public void ShowControls(DisplayControls controls, Action<byte, uint> write)
+    public void ShowControls(DisplayControls controls, Action<byte, uint> write, bool hdrActive = false)
     {
         Controls.Clear();
 
         foreach (MonitorControl item in controls.Items)
         {
-            Controls.Add(new ControlRow(item, write));
+            var row = new ControlRow(item, write);
+            row.SetHdrActive(hdrActive);
+            Controls.Add(row);
         }
 
         bool hasControls = Controls.Count > 0;

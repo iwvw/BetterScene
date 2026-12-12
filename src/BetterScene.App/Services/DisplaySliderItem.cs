@@ -663,9 +663,14 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
 
         if (next.Equals(Hdr) && _hdrRead) return;
 
+        ApplyHdrState(next, markProbeChanged: true);
+    }
+
+    private void ApplyHdrState(HdrState next, bool markProbeChanged)
+    {
         Hdr = next;
         _hdrRead = true;
-        _probeChanged = true;
+        if (markProbeChanged) _probeChanged = true;
 
         OnPropertyChanged(nameof(Hdr));
         OnPropertyChanged(nameof(HdrVisibility));
@@ -686,6 +691,12 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
             _level = (int)LevelMinimum;
             OnPropertyChanged(nameof(Level));
             OnPropertyChanged(nameof(LevelText));
+        }
+
+        // 概览页的扩展项也要同步 HDR 禁用状态。
+        foreach (ControlRow row in Extras)
+        {
+            row.SetHdrActive(Hdr.IsEnabled);
         }
 
         // HDR 状态变了要重建扩展项：对比度在 HDR 下不可用，
@@ -774,9 +785,10 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
         }
 
         // 先乐观更新，避免开关弹回原位造成"没生效"的错觉。
-        Hdr = Hdr with { IsEnabled = enabled };
-        OnPropertyChanged(nameof(HdrEnabled));
-        OnPropertyChanged(nameof(HdrSummary));
+        // 必须走完整的 ApplyHdrState 而不是只改 Hdr：
+        // 否则后续 RefreshHdr 读回真实状态时，若色深/编码未变会命中 next.Equals(Hdr)
+        // 直接短路返回，导致 RebuildExtras() 和滑块范围更新永远不会执行。
+        ApplyHdrState(Hdr with { IsEnabled = enabled }, markProbeChanged: false);
 
         // 等管线重建完成后以真实状态为准。
         await Task.Delay(1600);
@@ -1162,7 +1174,9 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
         Extras.Clear();
         foreach (MonitorControl item in controls.Items)
         {
-            Extras.Add(new ControlRow(item, write));
+            var row = new ControlRow(item, write);
+            row.SetHdrActive(Hdr.IsEnabled);
+            Extras.Add(row);
         }
 
         ExtrasHint = controls.Error ?? string.Empty;
