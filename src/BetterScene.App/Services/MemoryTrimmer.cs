@@ -31,6 +31,37 @@ public static class MemoryTrimmer
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessInformation(
+        IntPtr hProcess,
+        int processInformationClass,
+        ref PROCESS_POWER_THROTTLING_STATE processInformation,
+        uint processInformationSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessWorkingSetSizeEx(
+        IntPtr hProcess,
+        UIntPtr dwMinimumWorkingSetSize,
+        UIntPtr dwMaximumWorkingSetSize,
+        uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_POWER_THROTTLING_STATE
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
+
+    private const int ProcessPowerThrottling = 4;
+    private const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
+    private const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+    private const uint PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4;
+    private const uint QUOTA_LIMITS_HARDWS_MIN_DISABLE = 0x2;
+    private const uint QUOTA_LIMITS_HARDWS_MAX_DISABLE = 0x8;
+
     /// <summary>
     /// 两次修剪之间的最小间隔。
     ///
@@ -65,9 +96,51 @@ public static class MemoryTrimmer
     /// </summary>
     private static bool _keepWarm;
 
+    private static int _responsivenessConfigured;
+
     public static void SetKeepWarm(bool keep)
     {
         lock (Gate) _keepWarm = keep;
+        if (keep) ConfigureResponsiveness();
+    }
+
+    /// <summary>
+    /// 关闭 Windows 11 对后台托盘进程的自动 EcoQoS 降频并设置工作集软下限，
+    /// 避免长时间未操作后热页被系统内存管理器换出导致再次唤起卡顿。
+    /// </summary>
+    public static void ConfigureResponsiveness()
+    {
+        if (Interlocked.Exchange(ref _responsivenessConfigured, 1) != 0) return;
+
+        IntPtr proc = GetCurrentProcess();
+        try
+        {
+            var state = new PROCESS_POWER_THROTTLING_STATE
+            {
+                Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+                StateMask = 0,
+            };
+            SetProcessInformation(proc, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            if (!MemoryPressure())
+            {
+                SetProcessWorkingSetSizeEx(
+                    proc,
+                    (UIntPtr)(160UL * 1024 * 1024),
+                    (UIntPtr)(512UL * 1024 * 1024),
+                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+            }
+        }
+        catch
+        {
+        }
     }
 
     /// <summary>

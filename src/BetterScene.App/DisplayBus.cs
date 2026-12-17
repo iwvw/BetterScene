@@ -21,12 +21,14 @@ public static class DisplayBus
 
         // 收敛器需要绕过 DisplayBus 直连管道，避免递归。
         BrightnessHub.RawWriter = (id, level) => service.SetBrightness(id, level);
+        BrightnessHub.RawBurstWriter = (id, level) => service.SetBrightnessBurst(id, level);
     }
 
     public static void Detach()
     {
         _service = null;
         BrightnessHub.RawWriter = null;
+        BrightnessHub.RawBurstWriter = null;
     }
 
     public static void Refresh() => _service?.Refresh();

@@ -155,6 +155,12 @@ internal static class Program
 
             watcher.Start();
 
+            // 慢命令(read-controls / probe-capabilities / refresh 等)绝不能在管道读取主循环里同步跑,
+            // 否则 4 秒的 DDC 扫描会把后续 set / flush 全部堵在管道里(连 WMI 内屏也被连坐卡住)。
+            var controlsInFlight = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            var probesInFlight = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            int manualRefreshRunning = 0;
+
             bool quitRequested = false;
             string? line;
             while (!quitRequested && (line = input.ReadLine()) is not null)
@@ -209,7 +215,25 @@ internal static class Program
                 switch (type)
                 {
                     case "refresh":
-                        Send(new DisplayMessage { Type = "displays", Displays = worker.Refresh() });
+                        if (Interlocked.CompareExchange(ref manualRefreshRunning, 1, 0) == 0)
+                        {
+                            _ = Task.Run(() =>
+                            {
+                                try
+                                {
+                                    Send(new DisplayMessage { Type = "displays", Displays = worker.Refresh() });
+                                }
+                                catch (Exception ex)
+                                {
+                                    Log.Error(ex, "refresh command failed");
+                                    Send(new DisplayMessage { Type = "error", Error = ex.Message });
+                                }
+                                finally
+                                {
+                                    Interlocked.Exchange(ref manualRefreshRunning, 0);
+                                }
+                            });
+                        }
                         break;
 
                     case "set":
@@ -235,50 +259,95 @@ internal static class Program
                     case "probe-capabilities":
                         {
                             string id = doc.RootElement.GetProperty("id").GetString() ?? string.Empty;
-                            Log.Info($"probing capabilities for {id}");
+                            if (!probesInFlight.TryAdd(id, 0)) break;
 
-                            DisplayTarget? target = worker.Displays.FirstOrDefault(t =>
-                                string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
+                            _ = Task.Run(() =>
+                            {
+                                try
+                                {
+                                    Log.Info($"probing capabilities for {id}");
 
-                            DisplayCapabilities caps = target is null
-                                ? new DisplayCapabilities { DisplayId = id, Error = "找不到该显示器。" }
-                                : worker.ProbeCapabilities(target);
+                                    DisplayTarget? target = worker.Displays.FirstOrDefault(t =>
+                                        string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
 
-                            Send(new DisplayMessage { Type = "capabilities", Capabilities = caps });
-                            Log.Info($"capabilities for {id}: {caps.Items.Count} item(s), error='{caps.Error}'");
+                                    DisplayCapabilities caps = target is null
+                                        ? new DisplayCapabilities { DisplayId = id, Error = "找不到该显示器。" }
+                                        : worker.ProbeCapabilities(target);
+
+                                    Send(new DisplayMessage { Type = "capabilities", Capabilities = caps });
+                                    Log.Info($"capabilities for {id}: {caps.Items.Count} item(s), error='{caps.Error}'");
+                                }
+                                catch (Exception ex)
+                                {
+                                    Log.Error(ex, $"probe capabilities command failed for {id}");
+                                    Send(new DisplayMessage { Type = "error", Id = id, Error = ex.Message });
+                                }
+                                finally
+                                {
+                                    probesInFlight.TryRemove(id, out _);
+                                }
+                            });
                             break;
                         }
 
                     case "read-brightness":
                         {
                             string id = doc.RootElement.GetProperty("id").GetString() ?? string.Empty;
-                            Log.Info($"reading hardware brightness for {id}");
+                            _ = Task.Run(() =>
+                            {
+                                try
+                                {
+                                    Log.Info($"reading hardware brightness for {id}");
 
-                            DisplayMessage message = worker.ReadHardwareBrightness(id);
-                            Send(message);
+                                    DisplayMessage message = worker.ReadHardwareBrightness(id);
+                                    Send(message);
 
-                            Log.Info($"hardware brightness for {id}: " +
-                                     $"{message.HardwareBrightness}% " +
-                                     $"raw={message.RawValue}/{message.RawMaximum} " +
-                                     $"backend={message.Backend} vcp=0x{message.Vcp:X2} " +
-                                     $"ok={message.HardwareBrightnessOk} " +
-                                     $"error='{message.HardwareBrightnessError}'");
+                                    Log.Info($"hardware brightness for {id}: " +
+                                             $"{message.HardwareBrightness}% " +
+                                             $"raw={message.RawValue}/{message.RawMaximum} " +
+                                             $"backend={message.Backend} vcp=0x{message.Vcp:X2} " +
+                                             $"ok={message.HardwareBrightnessOk} " +
+                                             $"error='{message.HardwareBrightnessError}'");
+                                }
+                                catch (Exception ex)
+                                {
+                                    Log.Error(ex, $"read brightness command failed for {id}");
+                                    Send(new DisplayMessage { Type = "error", Id = id, Error = ex.Message });
+                                }
+                            });
                             break;
                         }
 
                     case "read-controls":
                         {
                             string id = doc.RootElement.GetProperty("id").GetString() ?? string.Empty;
-                            Log.Info($"reading controls for {id}");
-                            DisplayTarget? target = worker.Displays.FirstOrDefault(t =>
-                                string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
+                            if (!controlsInFlight.TryAdd(id, 0)) break;
 
-                            DisplayControls controls = target is null
-                                ? new DisplayControls { DisplayId = id, Error = "找不到该显示器。" }
-                                : worker.ReadControls(target);
+                            _ = Task.Run(() =>
+                            {
+                                try
+                                {
+                                    Log.Info($"reading controls for {id}");
+                                    DisplayTarget? target = worker.Displays.FirstOrDefault(t =>
+                                        string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
 
-                            Send(new DisplayMessage { Type = "controls", Id = id, Controls = controls });
-                            Log.Info($"controls for {id}: {controls.Items.Count} item(s), error='{controls.Error}'");
+                                    DisplayControls controls = target is null
+                                        ? new DisplayControls { DisplayId = id, Error = "找不到该显示器。" }
+                                        : worker.ReadControls(target);
+
+                                    Send(new DisplayMessage { Type = "controls", Id = id, Controls = controls });
+                                    Log.Info($"controls for {id}: {controls.Items.Count} item(s), error='{controls.Error}'");
+                                }
+                                catch (Exception ex)
+                                {
+                                    Log.Error(ex, $"read controls command failed for {id}");
+                                    Send(new DisplayMessage { Type = "error", Id = id, Error = ex.Message });
+                                }
+                                finally
+                                {
+                                    controlsInFlight.TryRemove(id, out _);
+                                }
+                            });
                             break;
                         }
 
@@ -318,14 +387,25 @@ internal static class Program
                             }
                             uint value = doc.RootElement.GetProperty("value").GetUInt32();
 
-                            DisplayTarget? target = worker.Displays.FirstOrDefault(t =>
-                                string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
+                            _ = Task.Run(() =>
+                            {
+                                try
+                                {
+                                    DisplayTarget? target = worker.Displays.FirstOrDefault(t =>
+                                        string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
 
-                            bool ok = target is not null
-                                && worker.WriteControl(target, code, value, out string? error);
+                                    bool ok = target is not null
+                                        && worker.WriteControl(target, code, value, out string? error);
 
-                            Send(new DisplayMessage { Type = "control-written", Id = id, Code = code, Value = (int)value, Ok = ok });
-                            Log.Info($"write vcp 0x{code:X2}={value} for {id}: ok={ok}");
+                                    Send(new DisplayMessage { Type = "control-written", Id = id, Code = code, Value = (int)value, Ok = ok });
+                                    Log.Info($"write vcp 0x{code:X2}={value} for {id}: ok={ok}");
+                                }
+                                catch (Exception ex)
+                                {
+                                    Log.Error(ex, $"write control sync failed for {id}");
+                                    Send(new DisplayMessage { Type = "control-written", Id = id, Code = code, Value = (int)value, Ok = false });
+                                }
+                            });
                             break;
                         }
 

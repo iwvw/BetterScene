@@ -24,6 +24,7 @@ public sealed class BrightnessCoalescer : IDisposable
         public int Written;
         public bool InFlight;
         public bool HasTarget;
+        public bool Burst;
         public long LastChangeMs = MonoClock.Never;
 
         /// <summary>上次实际下发到管道的时刻（<see cref="MonoClock"/> 口径）。</summary>
@@ -32,7 +33,7 @@ public sealed class BrightnessCoalescer : IDisposable
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Slot> _slots = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Action<string, int> _write;
+    private readonly Action<string, int, bool> _write;
     private readonly Timer _settleTimer;
     private bool _disposed;
 
@@ -57,13 +58,18 @@ public sealed class BrightnessCoalescer : IDisposable
     private const int MinSendIntervalMs = 80;
 
     public BrightnessCoalescer(Action<string, int> write)
+        : this((id, level, _) => write(id, level))
+    {
+    }
+
+    public BrightnessCoalescer(Action<string, int, bool> write)
     {
         _write = write;
         _settleTimer = new Timer(_ => Settle(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
-    /// <summary>记录一个新的目标亮度。返回是否产生了新的待写入值。</summary>
-    public void SetTarget(string id, int level)
+    /// <summary>记录一个新的目标亮度。burst=true 时随 set 原子通知 worker 立即刷写。</summary>
+    public void SetTarget(string id, int level, bool burst = false)
     {
         int clamped = Math.Clamp(level, 0, 100);
 
@@ -79,6 +85,7 @@ public sealed class BrightnessCoalescer : IDisposable
 
             slot.Target = clamped;
             slot.HasTarget = true;
+            if (burst) slot.Burst = true;
             slot.LastChangeMs = MonoClock.NowMs;
 
             if (slot.InFlight) return;
@@ -98,6 +105,7 @@ public sealed class BrightnessCoalescer : IDisposable
         while (true)
         {
             int value;
+            bool burst;
 
             lock (_gate)
             {
@@ -124,21 +132,24 @@ public sealed class BrightnessCoalescer : IDisposable
                 long since = MonoClock.NowMs - slot.LastSentMs;
                 if (slot.LastSentMs != MonoClock.Never && since >= 0 && since < MinSendIntervalMs)
                 {
+                    int wait = slot.Burst ? (int)Math.Max(1, MinSendIntervalMs - since) : SettleDelayMs;
                     slot.InFlight = false;
-                    try { _settleTimer.Change(SettleDelayMs, Timeout.Infinite); }
+                    try { _settleTimer.Change(wait, Timeout.Infinite); }
                     catch (ObjectDisposedException) { }
                     return;
                 }
 
                 value = slot.Target;
+                burst = slot.Burst;
                 slot.Written = value;
                 slot.HasTarget = false;
+                slot.Burst = false;
                 slot.LastSentMs = MonoClock.NowMs;
             }
 
             try
             {
-                _write(id, value);
+                _write(id, value, burst);
             }
             catch (Exception ex)
             {
@@ -154,8 +165,8 @@ public sealed class BrightnessCoalescer : IDisposable
                     return;
                 }
 
-                // 写的过程中目标又变了，继续下一轮（永远用最新值）。
-                if (slot.HasTarget && slot.Target != slot.Written)
+                // 写的过程中目标又变了，或又来了一次显式 burst 提交，继续下一轮。
+                if (slot.HasTarget && (slot.Target != slot.Written || slot.Burst))
                 {
                     continue;
                 }
@@ -192,7 +203,9 @@ public sealed class BrightnessCoalescer : IDisposable
                 Slot slot = pair.Value;
                 if (!slot.HasTarget || slot.InFlight) continue;
 
-                long dueAt = slot.LastChangeMs == MonoClock.Never ? now : slot.LastChangeMs + SettleDelayMs;
+                long dueAt = slot.Burst && slot.LastSentMs != MonoClock.Never
+                    ? slot.LastSentMs + MinSendIntervalMs
+                    : (slot.LastChangeMs == MonoClock.Never ? now : slot.LastChangeMs + SettleDelayMs);
                 if (now >= dueAt)
                 {
                     slot.InFlight = true;

@@ -20,7 +20,10 @@ internal static class CapabilityProbe
         0x0C,
     };
 
-    public static DisplayCapabilities Probe(DisplayTarget target, DdcSession session)
+    public static DisplayCapabilities Probe(
+        DisplayTarget target,
+        DdcSession session,
+        Func<Func<bool>, bool>? runStep = null)
     {
         // 非 DDC 后端没有 VCP 概念。
         if (target.Backend != DisplayBackend.Ddc)
@@ -33,34 +36,8 @@ internal static class CapabilityProbe
             };
         }
 
-        DisplayCapabilities? result = null;
-        string? error = null;
-
-        DdcSentinel.Begin("probe-capabilities", target.Id);
-        try
-        {
-            bool ok = DdcHandleScope.TryUse(target, session, handle =>
-            {
-                result = ProbeCore(target, handle);
-                return true;
-            }, out error);
-        }
-        finally
-        {
-            DdcSentinel.End();
-        }
-
-        return result ?? new DisplayCapabilities
-        {
-            DisplayId = target.Id,
-            DisplayTitle = DisplayNaming.Title(target),
-            Error = error ?? "无法读取该显示器的能力信息。",
-        };
-    }
-
-    private static DisplayCapabilities ProbeCore(DisplayTarget target, IntPtr handle)
-    {
-        string capabilities = DdcOperations.ReadCapabilities(handle);
+        Func<Func<bool>, bool> runner = runStep ?? (static step => step());
+        string capabilities = ReadCapabilitiesStepwise(target, session, "probe-capabilities", runner, out string? error);
 
         HashSet<byte> declared = capabilities.Length == 0
             ? new HashSet<byte>()
@@ -72,7 +49,22 @@ internal static class CapabilityProbe
         {
             if (SkipProbe.Contains(code)) continue;
 
-            items.Add(BuildItem(handle, code, capabilities));
+            uint current = 0;
+            uint maximum = 0;
+            bool ok = RunStep(target, session, "probe-capabilities", runner,
+                handle => DdcOperations.Get(handle, code, out current, out maximum, out _),
+                out _);
+
+            items.Add(new VcpCapability
+            {
+                Code = code,
+                Name = VcpTable.NameOf(code),
+                Kind = VcpTable.KindOf(code),
+                Hint = VcpTable.HintOf(code),
+                Allowed = ReadAllowedValues(capabilities, code),
+                Current = ok ? current : null,
+                Maximum = ok ? maximum : null,
+            });
         }
 
         return new DisplayCapabilities
@@ -83,12 +75,17 @@ internal static class CapabilityProbe
             RawCapabilities = capabilities,
             MccsVersion = DdcOperations.ReadMccsVersion(capabilities),
             Items = items,
-            Error = capabilities.Length == 0 ? "该显示器未提供 DDC 能力串，只能列出已知项。" : null,
+            Error = capabilities.Length == 0
+                ? (error ?? "该显示器未提供 DDC 能力串，只能列出已知项。")
+                : null,
         };
     }
 
     /// <summary>读取制清单里的控制项，组装成 UI 可直接绑定的一组控件。</summary>
-    public static DisplayControls ReadControls(DisplayTarget target, DdcSession session)
+    public static DisplayControls ReadControls(
+        DisplayTarget target,
+        DdcSession session,
+        Func<Func<bool>, bool>? runStep = null)
     {
         var result = new DisplayControls { DisplayId = target.Id };
 
@@ -98,33 +95,8 @@ internal static class CapabilityProbe
             return result;
         }
 
-        string? error = null;
-
-        DdcSentinel.Begin("read-controls", target.Id);
-        try
-        {
-            DdcHandleScope.TryUse(target, session, handle =>
-            {
-                ReadControlsCore(target, handle, result);
-                return true;
-            }, out error);
-        }
-        finally
-        {
-            DdcSentinel.End();
-        }
-
-        if (result.Items.Count == 0)
-        {
-            result.Error = error ?? "该显示器没有可调的扩展控制项。";
-        }
-
-        return result;
-    }
-
-    private static void ReadControlsCore(DisplayTarget target, IntPtr handle, DisplayControls result)
-    {
-        string capabilities = DdcOperations.ReadCapabilities(handle);
+        Func<Func<bool>, bool> runner = runStep ?? (static step => step());
+        string capabilities = ReadCapabilitiesStepwise(target, session, "read-controls", runner, out string? error);
         HashSet<byte> declared = capabilities.Length == 0
             ? new HashSet<byte>()
             : DdcOperations.ParseCapabilityCodes(capabilities);
@@ -145,7 +117,14 @@ internal static class CapabilityProbe
             if (declared.Count > 0 && !declared.Contains(code)) continue;
             if (!seen.Add(code)) continue;
 
-            if (!DdcOperations.Get(handle, code, out uint current, out uint maximum, out _)) continue;
+            uint current = 0;
+            uint maximum = 0;
+            if (!RunStep(target, session, "read-controls", runner,
+                handle => DdcOperations.Get(handle, code, out current, out maximum, out _),
+                out _))
+            {
+                continue;
+            }
 
             MonitorControl? control = BuildControl(target, code, current, maximum, capabilities);
             if (control is not null) result.Items.Add(control);
@@ -160,7 +139,14 @@ internal static class CapabilityProbe
                 if (declared.Contains(code)) continue;
                 if (!seen.Add(code)) continue;
 
-                if (!DdcOperations.Get(handle, code, out uint current, out uint maximum, out _)) continue;
+                uint current = 0;
+                uint maximum = 0;
+                if (!RunStep(target, session, "read-controls", runner,
+                    handle => DdcOperations.Get(handle, code, out current, out maximum, out _),
+                    out _))
+                {
+                    continue;
+                }
 
                 MonitorControl? control = BuildControl(target, code, current, maximum, capabilities);
                 if (control is not null) result.Items.Add(control);
@@ -168,18 +154,79 @@ internal static class CapabilityProbe
         }
 
         // 按控件形态分组排列：滑块 → 下拉框 → 按钮组。
-        //
-        // 探测顺序是按 VCP 代码升序的（0x12 对比度、0x14 色彩、0x60 输入源…），
-        // 那个顺序对用户没有意义，反而会让形态穿插在一起
-        // （滑块、下拉、滑块、按钮、下拉），扫视成本很高。
-        // 同形态排在一起后，眼睛可以按"连续的条 / 框 / 按钮"快速定位。
-        //
-        // 组内保持原有顺序（VCP 升序）：那是稳定的，不会每次探测都变。
         // 组内保持原有顺序(VCP 升序):那是稳定的,不会每次探测都变。
         // 用稳定排序(OrderBy)而不是 List.Sort(introsort 不稳定),以免列表变长后顺序抖动。
         var ordered = result.Items.OrderBy(i => KindOrder(i.Kind)).ToList();
         result.Items.Clear();
         result.Items.AddRange(ordered);
+
+        if (result.Items.Count == 0)
+        {
+            result.Error = error ?? "该显示器没有可调的扩展控制项。";
+        }
+
+        return result;
+    }
+
+    private static bool RunStep(
+        DisplayTarget target,
+        DdcSession session,
+        string stage,
+        Func<Func<bool>, bool> runStep,
+        Func<IntPtr, bool> work,
+        out string? error)
+    {
+        string? stepError = null;
+        bool ok = runStep(() =>
+        {
+            DdcSentinel.Begin(stage, target.Id);
+            try
+            {
+                return DdcHandleScope.TryUse(target, session, work, out stepError);
+            }
+            finally
+            {
+                DdcSentinel.End();
+            }
+        });
+
+        error = stepError;
+        return ok;
+    }
+
+    private static string ReadCapabilitiesStepwise(
+        DisplayTarget target,
+        DdcSession session,
+        string stage,
+        Func<Func<bool>, bool> runStep,
+        out string? error)
+    {
+        error = null;
+        uint length = 0;
+        bool ok = false;
+
+        for (int attempt = 1; attempt <= 3 && !ok; attempt++)
+        {
+            if (attempt > 1) Thread.Sleep(100);
+            ok = RunStep(target, session, stage, runStep,
+                handle => NativeDdc.GetCapabilitiesStringLength(handle, out length),
+                out error);
+        }
+
+        if (!ok || length == 0) return string.Empty;
+
+        byte[] buffer = new byte[length + 1];
+        ok = false;
+
+        for (int attempt = 1; attempt <= 5 && !ok; attempt++)
+        {
+            if (attempt > 1) Thread.Sleep(100);
+            ok = RunStep(target, session, stage, runStep,
+                handle => NativeDdc.CapabilitiesRequestAndCapabilitiesReply(handle, buffer, length),
+                out error);
+        }
+
+        return ok ? NativeDdc.ToUtf8(buffer) : string.Empty;
     }
 
     /// <summary>控件形态的排列优先级：滑块最常用，放最前；按钮组最少用，放最后。</summary>
@@ -296,22 +343,6 @@ internal static class CapabilityProbe
         DisplayBackend.Gamma => "该显示器只能软件调光，不支持硬件控制项。",
         _ => "该显示器不支持亮度控制，无法探测。",
     };
-
-    private static VcpCapability BuildItem(IntPtr handle, byte code, string capabilities)
-    {
-        bool ok = DdcOperations.Get(handle, code, out uint current, out uint maximum, out _);
-
-        return new VcpCapability
-        {
-            Code = code,
-            Name = VcpTable.NameOf(code),
-            Kind = VcpTable.KindOf(code),
-            Hint = VcpTable.HintOf(code),
-            Allowed = ReadAllowedValues(capabilities, code),
-            Current = ok ? current : null,
-            Maximum = ok ? maximum : null,
-        };
-    }
 
     /// <summary>
     /// 从能力串里读某个 VCP 声明的可选值，例如 "14(05 06 08 0B)" -> [5,6,8,11]。

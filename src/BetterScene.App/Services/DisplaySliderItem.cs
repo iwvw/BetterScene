@@ -515,6 +515,8 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
 
         try
         {
+            // Commit 内部会走 burst=true 的 set 消息,在 worker 侧原子地先 Push 再 FlushNow,
+            // 避免异步 Coalescer 的 set 与同步 FlushBrightness 乱序导致被节流窗口拦住。
             if (IsGroup || BrightnessHub.Linked)
             {
                 BrightnessHub.CommitAll();
@@ -523,10 +525,6 @@ public sealed class DisplaySliderItem : INotifyPropertyChanged, IDisposable
             {
                 BrightnessHub.Commit(Id);
             }
-
-            // 再补一次 flush：worker 侧还有 100ms 节流，
-            // 让它立刻把最后这个值写出去，而不是等下一个窗口。
-            App.Displays?.FlushBrightness();
         }
         catch (Exception ex)
         {

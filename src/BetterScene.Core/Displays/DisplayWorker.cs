@@ -9,9 +9,10 @@ public sealed class DisplayWorker : IDisposable
     private readonly ControlWriteQueue _controlQueue;
     private readonly Dictionary<string, DisplayTarget> _targets = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
-    // 所有 DDC 访问(枚举、读写、会话句柄)都由这一把锁串行化,
-    // 满足 CONTEXT 硬约束「DDC 调用在 Displays 进程内也是串行队列」。
-    private readonly object _ddcLock = new();
+    // 所有 DDC 访问(枚举、读写、会话句柄)都由这一把闸门串行化,
+    // 满足 CONTEXT 硬约束「DDC 调用在 Displays 进程内也是串行队列」;
+    // 同时允许高优先级亮度写入在后台多步扫描的间隙插队。
+    private readonly DdcGate _ddcGate = new();
     private bool _wmiUsable;
     private bool _wmiProbed;
     private string? _cachedCrash;
@@ -47,10 +48,10 @@ public sealed class DisplayWorker : IDisposable
 
         // 尽量等在飞的 DDC 调用结束再销毁句柄,避免正在被使用的句柄被释放;
         // 拿不到锁(有卡死线程)时干脆不释放,交给进程退出回收,好过 use-after-free。
-        if (Monitor.TryEnter(_ddcLock, 2000))
+        if (_ddcGate.TryEnterNormal(2000))
         {
             try { _session.Dispose(); }
-            finally { Monitor.Exit(_ddcLock); }
+            finally { _ddcGate.ExitNormal(); }
         }
     }
 
@@ -78,12 +79,12 @@ public sealed class DisplayWorker : IDisposable
         var task = Task.Run(() =>
         {
             // 先单独等锁:拿不到只说明 DDC 忙(别处正在用),不能据此判定卡死。
-            if (!Monitor.TryEnter(_ddcLock, DdcGateTimeoutMs)) return;
+            if (!_ddcGate.TryEnterNormal(DdcGateTimeoutMs)) return;
 
             acquiredEvent.Set();
             try { result = RefreshCore(skipDdc: false); }
             catch (Exception ex) { failure = ex; }
-            finally { Monitor.Exit(_ddcLock); }
+            finally { _ddcGate.ExitNormal(); }
         });
 
         if (!acquiredEvent.Wait(DdcGateTimeoutMs + 1000))
@@ -524,7 +525,7 @@ public sealed class DisplayWorker : IDisposable
 
     private DisplayMessage ReadDdcBrightness(DisplayTarget target)
     {
-        if (!Monitor.TryEnter(_ddcLock, DdcGateTimeoutMs))
+        if (!_ddcGate.TryEnterNormal(DdcGateTimeoutMs))
         {
             return new DisplayMessage
             {
@@ -543,7 +544,7 @@ public sealed class DisplayWorker : IDisposable
         }
         finally
         {
-            Monitor.Exit(_ddcLock);
+            _ddcGate.ExitNormal();
         }
     }
 
@@ -679,13 +680,19 @@ public sealed class DisplayWorker : IDisposable
 
     public bool SetBrightness(string id, int percent)
     {
-        if (_ddcBroken)
+        DisplayTarget? target;
+        lock (_gate)
         {
-            // DDC 已判定不可用:只走非 DDC 通道,不再去碰 _ddcLock
-            // (它可能被某个卡死的 DDC 线程占用)。这样降级后 WMI/Gamma 仍可写。
-            bool fallback = SetBrightnessCore(id, percent);
-            if (!fallback) Log.Warn($"set brightness {percent}% failed for {id}");
-            return fallback;
+            if (!_targets.TryGetValue(id, out target)) return false;
+        }
+
+        // WMI / Gamma 通道不走 DDC,绝不能被外接屏的 DDC 扫描/刷新挡住;
+        // DDC 已降级时同样绕开 _ddcGate,避免在可能泄漏的锁上排队。
+        if (_ddcBroken || target.Backend != DisplayBackend.Ddc)
+        {
+            bool direct = SetBrightnessCore(id, percent);
+            if (!direct) Log.Warn($"set brightness {percent}% failed for {id}");
+            return direct;
         }
 
         bool result = false;
@@ -694,13 +701,15 @@ public sealed class DisplayWorker : IDisposable
 
         var task = Task.Run(() =>
         {
-            // 先单独等锁:拿不到只说明 DDC 忙,不据此降级。
-            if (!Monitor.TryEnter(_ddcLock, DdcGateTimeoutMs)) return;
-
-            acquiredEvent.Set();
-            try { result = SetBrightnessCore(id, percent); }
-            catch (Exception ex) { failure = ex; }
-            finally { Monitor.Exit(_ddcLock); }
+            // 高优先级等锁:后台多步扫描(read-controls / probe)会在单步间隙立刻让路。
+            _ddcGate.TryRunUrgent(
+                DdcGateTimeoutMs,
+                onAcquired: () => acquiredEvent.Set(),
+                work: () =>
+                {
+                    try { result = SetBrightnessCore(id, percent); }
+                    catch (Exception ex) { failure = ex; }
+                });
         });
 
         if (!acquiredEvent.Wait(DdcGateTimeoutMs + 1000))
@@ -710,8 +719,8 @@ public sealed class DisplayWorker : IDisposable
         }
 
         // ⚠️ 与 Refresh 同样的超时策略：DDC 写入的 P/Invoke 不可取消，
-        // 超时后这个 Task 仍会持有 _ddcLock 继续跑完。
-        // 因此这里一次性把 _ddcBroken 置位，后续全部改走 _ddcLock 上的分支，
+        // 超时后这个 Task 仍会持有 _ddcGate 继续跑完。
+        // 因此这里一次性把 _ddcBroken 置位，后续全部改走免锁分支，
         // 避免在泄漏的锁上排队、也避免反复泄漏线程。
         // 已拿到锁,才开始按「执行超时」计时(6s)。
         if (task.Wait(TimeSpan.FromSeconds(6)))
@@ -849,19 +858,19 @@ public sealed class DisplayWorker : IDisposable
     /// <summary>探测某台显示器支持哪些 VCP 控制项。</summary>
     public DisplayCapabilities ProbeCapabilities(DisplayTarget target)
     {
-        if (!Monitor.TryEnter(_ddcLock, DdcGateTimeoutMs))
+        if (_ddcBroken)
         {
             return new DisplayCapabilities
             {
                 DisplayId = target.Id,
                 DisplayTitle = DisplayNaming.Title(target),
-                Error = "DDC 通道繁忙,请稍后重试。",
+                Error = "DDC 通道已降级,暂时无法探测。",
             };
         }
 
         try
         {
-            return CapabilityProbe.Probe(target, _session);
+            return CapabilityProbe.Probe(target, _session, RunBackgroundDdcStep);
         }
         catch (Exception ex)
         {
@@ -873,39 +882,37 @@ public sealed class DisplayWorker : IDisposable
                 Error = ex.Message,
             };
         }
-        finally
-        {
-            Monitor.Exit(_ddcLock);
-        }
     }
 
     /// <summary>读取该显示器可调的扩展控制项（对比度、音量、输入源…）。</summary>
     public DisplayControls ReadControls(DisplayTarget target)
     {
-        if (!Monitor.TryEnter(_ddcLock, DdcGateTimeoutMs))
+        if (_ddcBroken)
         {
-            return new DisplayControls { DisplayId = target.Id, Error = "DDC 通道繁忙,请稍后重试。" };
+            return new DisplayControls { DisplayId = target.Id, Error = "DDC 通道已降级,暂时无法读取。" };
         }
 
         try
         {
-            return CapabilityProbe.ReadControls(target, _session);
+            return CapabilityProbe.ReadControls(target, _session, RunBackgroundDdcStep);
         }
         catch (Exception ex)
         {
             Log.Error(ex, $"read controls failed for {target.Id}");
             return new DisplayControls { DisplayId = target.Id, Error = ex.Message };
         }
-        finally
-        {
-            Monitor.Exit(_ddcLock);
-        }
+    }
+
+    private bool RunBackgroundDdcStep(Func<bool> step)
+    {
+        if (_ddcBroken) return false;
+        return _ddcGate.TryRunBackgroundStep(DdcGateTimeoutMs, () => !_ddcBroken && step());
     }
 
     /// <summary>写入一个扩展控制项。</summary>
     public bool WriteControl(DisplayTarget target, byte code, uint value, out string? error)
     {
-        if (!Monitor.TryEnter(_ddcLock, DdcGateTimeoutMs))
+        if (!_ddcGate.TryEnterNormal(DdcGateTimeoutMs))
         {
             error = "DDC 通道繁忙,请稍后重试。";
             return false;
@@ -923,7 +930,7 @@ public sealed class DisplayWorker : IDisposable
         }
         finally
         {
-            Monitor.Exit(_ddcLock);
+            _ddcGate.ExitNormal();
         }
     }
 
@@ -936,7 +943,7 @@ public sealed class DisplayWorker : IDisposable
 
     private bool WriteControlCore(DisplayTarget target, byte code, uint value)
     {
-        if (!Monitor.TryEnter(_ddcLock, DdcGateTimeoutMs))
+        if (!_ddcGate.TryEnterNormal(DdcGateTimeoutMs))
         {
             return false;
         }
@@ -952,7 +959,7 @@ public sealed class DisplayWorker : IDisposable
         }
         finally
         {
-            Monitor.Exit(_ddcLock);
+            _ddcGate.ExitNormal();
         }
     }
 

@@ -15,7 +15,7 @@ public static class BrightnessHub
     /// 注意这里必须直连底层管道，不能走 DisplayBus.SetBrightness，
     /// 否则会和 DisplayBus 的新路由构成无限递归。
     /// </summary>
-    private static readonly BrightnessCoalescer Coalescer = new((id, level) =>
+    private static readonly BrightnessCoalescer Coalescer = new((id, level, burst) =>
     {
         // HDR 开启时**外接屏**要改走 gamma 校正：
         //
@@ -49,6 +49,12 @@ public static class BrightnessHub
             // 一旦走到这里，用户看到的就只是"调了没反应"。
             // 之前这里完全静默，导致"前几次调节不生效"无法定位。
             Log.Warn($"gamma brightness failed for {target.GdiName} level={level} ({gammaError}), falling back to DDC");
+        }
+
+        if (burst && RawBurstWriter is { } burstWriter)
+        {
+            burstWriter(id, level);
+            return;
         }
 
         if (RawWriter is { } writer) writer(id, level);
@@ -118,6 +124,9 @@ public static class BrightnessHub
 
     /// <summary>底层管道写入器，由 DisplayBus 在挂载服务时提供。</summary>
     public static Action<string, int>? RawWriter { get; set; }
+
+    /// <summary>立即刷写通道（携带 burst=true），保证 worker 先 Push 再 FlushNow。</summary>
+    public static Action<string, int>? RawBurstWriter { get; set; }
 
     public static bool Linked => App.Settings.LinkDisplays;
 
@@ -299,7 +308,7 @@ public static class BrightnessHub
             ? Math.Clamp(saved, 0, 100)
             : Math.Clamp(target.Brightness, 0, 100);
 
-        Coalescer.SetTarget(id, ClampToChannel(target, requested));
+        Coalescer.SetTarget(id, ClampToChannel(target, requested), burst: true);
 
         Log.Debug($"brightness commit {id} = {requested}");
     }

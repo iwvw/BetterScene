@@ -72,6 +72,7 @@ public partial class App : Application
 
         // 最小化启动时界面全程不渲染，允许立即修剪工作集；
         // 正常启动则先标记主窗口活跃，等它真正隐藏后放开。
+        MemoryTrimmer.ConfigureResponsiveness();
         if (!minimized) MemoryTrimmer.BeginActivity(ActivitySources.MainWindow);
 
         // 先把上次读到的控制项载进内存，mini 面板/概览页首帧就能画全，
