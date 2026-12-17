@@ -176,6 +176,7 @@ public sealed partial class MainWindow : Window
             "auto" => typeof(AutoSwitchPage),
             "displays" => typeof(DisplaysPage),
             "input" => typeof(InputPage),
+            "about" => typeof(AboutPage),
             _ => typeof(OverviewPage),
         };
 
@@ -828,6 +829,7 @@ public sealed partial class MainWindow : Window
             "auto" => typeof(AutoSwitchPage),
             "displays" => typeof(DisplaysPage),
             "input" => typeof(InputPage),
+            "about" => typeof(AboutPage),
             _ => typeof(OverviewPage),
         };
 
