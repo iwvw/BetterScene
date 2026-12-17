@@ -7,21 +7,22 @@
     xmlns:controls="using:BetterScene.App.Controls"
     Style="{StaticResource PageRootStyle}">
 
-    <Grid RowSpacing="16">
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <controls:PageHeader Grid.Row="0"
-                             Margin="36,24,36,0"
-                             MaxWidth="1064"
-                             Title="关于"
-                             Subtitle="版本信息、应用更新与项目链接" />
+        <controls:PageHeader Title="关于" />
 
-        <ScrollViewer Grid.Row="1">
-            <StackPanel Margin="36,0,36,28"
-                        MaxWidth="1064"
+        <ScrollViewer Grid.Row="1"
+                      Padding="36,0,36,0"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Disabled"
+                      HorizontalContentAlignment="Stretch">
+            <StackPanel Padding="0,0,0,28"
+                        HorizontalAlignment="Stretch"
                         Spacing="12">
 
                 <!-- 品牌 Hero 卡片 -->
